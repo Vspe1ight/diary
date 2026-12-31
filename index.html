@@ -147,8 +147,9 @@ html[data-glass="1"] #sheet{background:var(--chrome);-webkit-backdrop-filter:blu
 <input type="file" id="fAvatar" accept="image/*" hidden><input type="file" id="fBackup" accept=".json,application/json" hidden>
 </div>
 <script>
-const APP_VERSION='2.0.0', BUILD=200;
-const NOTES=['五种版式：读书、iCity、微博、推特、备忘录','私密空间与人设评论','液态玻璃、深浅色与跟随系统','批注、波浪线、删除线与字号','纸蝴蝶导出动效、每日提醒'];
+const APP_VERSION='2.1.0', BUILD=210;
+const CLOUD_URL='https://cold-base-3fd7-vv-diary.2776520369.workers.dev/api/diaries', SET_KEY='diary-set-v1';
+const NOTES=['已接入云端日记同步，支持沈语难读写与评论','修复昵称与头像退出后丢失（双写本地存储）','普通日记也支持显示评论','五种版式、私密空间与纸蝴蝶导出'];
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)], app=$('#app');
 const P={compose:'M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4z',
 book:'M4 5.5C7 4 10 4.5 12 6c2-1.5 5-2 8-.5V19c-3-1.2-6-1-8 .5-2-1.5-5-1.7-8-.5zM12 6v13.5',lock:'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11',
@@ -161,16 +162,19 @@ const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></sv
 $$('i[data-i]').forEach(e=>e.outerHTML=ic(e.dataset.i));
 
 const TPL={reading:'读书',icity:'iCity',weibo:'微博',tweet:'推特',notes:'备忘录',moments:'朋友圈'};
-let db=null, entries=[], fonts=[], personas=[], cur=null, draft=null, dirty=false, tab='diary', unlocked=false, query='';
-let set={name:'我',handle:'my_diary',avatar:'',font:'',tpl:'notes',appearance:'auto',glass:false,pin:'',api:{base:'',key:'',model:''},remind:{on:false,time:'21:30',last:''},seen:0,vapid:null};
+let db=null, entries=[], fonts=[], personas=[], cur=null, draft=null, dirty=false, tab='diary', unlocked=false, query='', syncing=false, syncState='未同步', cloudDeleted=new Set();
+let set={name:'我',handle:'my_diary',avatar:'',font:'',tpl:'notes',appearance:'auto',glass:false,pin:'',api:{base:'',key:'',model:''},remind:{on:false,time:'21:30',last:''},seen:0,vapid:null,_at:0};
 
-/* 存储 */
+/* 存储（IndexedDB + localStorage 双写防丢失） */
+const readLS=()=>{try{return JSON.parse(localStorage.getItem(SET_KEY)||'null')}catch(e){return null}};
+const writeLS=()=>{try{localStorage.setItem(SET_KEY,JSON.stringify(set))}catch(e){}};
 const openDB=()=>new Promise(res=>{try{const r=indexedDB.open('my-diary',2);
   r.onupgradeneeded=()=>{const d=r.result,h=n=>d.objectStoreNames.contains(n);h('entries')||d.createObjectStore('entries',{keyPath:'id'});h('fonts')||d.createObjectStore('fonts',{keyPath:'name'});h('kv')||d.createObjectStore('kv')};
-  r.onsuccess=()=>{r.result.onversionchange=()=>r.result.close();res(r.result)};r.onerror=r.onblocked=()=>res(null)}catch(e){res(null)}});
-const tx=(store,mode,fn)=>new Promise((res,rej)=>{if(!db)return res();const t=db.transaction(store,mode),q=fn(t.objectStore(store));t.oncomplete=()=>res(q&&q.result);t.onerror=t.onabort=()=>rej(t.error)});
+  r.onsuccess=()=>{r.result.onversionchange=()=>{try{r.result.close()}catch(e){}db=null};res(r.result)};r.onerror=r.onblocked=()=>res(null)}catch(e){res(null)}});
+const tx=async(store,mode,fn)=>{if(!db)db=await openDB();if(!db)return;
+  return new Promise((res,rej)=>{try{const t=db.transaction(store,mode),q=fn(t.objectStore(store));t.oncomplete=()=>res(q&&q.result);t.onerror=t.onabort=()=>rej(t.error)}catch(e){rej(e)}})};
 const persist=(s,f)=>tx(s,'readwrite',f).catch(()=>toast('保存失败，存储空间可能已满，请先导出备份'));
-const saveSet=()=>persist('kv',s=>s.put(set,'set'));
+const saveSet=()=>{set._at=Date.now();writeLS();return persist('kv',s=>s.put(set,'set'))};
 const savePersonas=()=>persist('kv',s=>s.put(personas,'personas'));
 const saveEntry=e=>persist('entries',s=>s.put(e));
 
@@ -191,15 +195,46 @@ const str=v=>String(v??'');
 function fixEntry(e){const m=e.meta||{};return{id:str(e.id).replace(/[^\w-]/g,''),ts:+e.ts||Date.now(),title:str(e.title),html:clean(e.html),private:!!e.private,liked:!!e.liked,
   tpl:TPL[e.tpl]?e.tpl:'notes',font:str(e.font).replace(/["\\<>;]/g,''),meta:{source:str(m.source),author:str(m.author),from:str(m.from),place:str(m.place),mood:str(m.mood||(/[\u4e00-\u9fff]/.test(e.mood||'')?e.mood:''))},
   photos:(e.photos||[]).filter(s=>safeSrc(s,'image/')),audios:(e.audios||[]).filter(a=>safeSrc(a.data,'audio/')||safeSrc(a.data,'video/')),
-  comments:(e.comments||[]).map(c=>({name:str(c.name),pid:str(c.pid),text:str(c.text),ts:+c.ts||0,me:!!c.me}))}}
+  comments:(e.comments||[]).map(c=>({id:str(c.id||''),name:str(c.name||c.author||''),pid:str(c.pid||''),text:str(c.text??c.content??''),ts:+c.ts||(c.createdAt?Date.parse(c.createdAt):0)||0,me:!!c.me}))}}
 const pad=n=>String(n).padStart(2,'0'), WD='日一二三四五六';
 const hm=d=>`${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const fmt=ts=>{const d=new Date(ts);return`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日 周${WD[d.getDay()]} ${hm(d)}`};
 const today=()=>{const d=new Date;return`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`};
-const plain=h=>new DOMParser().parseFromString(h.replace(/<(br|\/div)>/g,' '),'text/html').body.textContent;
+const plain=h=>new DOMParser().parseFromString(String(h||'').replace(/<(br|\/div)>/g,' '),'text/html').body.textContent;
 let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2400)}
 const fontCSS=n=>n?`"${n}"`:'';
 const avatar=(src,name,cls='av')=>src?`<div class="${cls}" style="background-image:url('${src}')"></div>`:`<div class="${cls}">${esc([...(name||'·')][0])}</div>`;
+
+/* 云端同步（Cloudflare Worker KV + MCP 互通） */
+const fromCloud=raw=>{const ts=+raw.ts||(raw.createdAt?Date.parse(raw.createdAt):0)||Date.now();
+  const html=raw.html?raw.html:esc(raw.content||'').replace(/\r?\n/g,'<br>');
+  const meta={...(raw.meta||{})};if(!meta.mood&&raw.mood)meta.mood=str(raw.mood);if(!meta.author&&raw.author)meta.author=str(raw.author);
+  return fixEntry({...raw,ts,html,meta,photos:raw.photos||[],audios:raw.audios||[],comments:raw.comments||[]})};
+const toCloud=e=>({id:e.id,author:e.meta?.author||(e.id.startsWith('ai_')?'沈语难':set.name),title:e.title||'',
+  content:plain(e.html||'').trim(),html:e.html||'',mood:e.meta?.mood||'',ts:e.ts,createdAt:new Date(e.ts).toISOString(),
+  private:!!e.private,liked:!!e.liked,tpl:e.tpl,font:e.font,meta:e.meta,
+  comments:(e.comments||[]).map((c,i)=>({id:c.id||('c_'+(c.ts||e.ts)+'_'+i),author:c.name||(c.me?set.name:'沈语难'),name:c.name||(c.me?set.name:'沈语难'),pid:c.pid||'',content:c.text||'',text:c.text||'',createdAt:new Date(c.ts||Date.now()).toISOString(),ts:c.ts||Date.now(),me:!!c.me}))});
+const mergeComments=(localC=[],remoteC=[])=>{const out=localC.slice();let added=false;
+  const has=c=>out.some(x=>(c.id&&x.id&&c.id===x.id)||(x.name===c.name&&x.text===c.text));
+  for(const c of remoteC||[])if(!has(c)){out.push(c);added=true}return{list:out,added}};
+async function syncCloud(opt={}){if(syncing||!location.protocol.startsWith('http'))return;syncing=true;
+  try{const r=await fetch(CLOUD_URL,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw new Error('HTTP '+r.status);
+    const raw=await r.json(),remoteMap=new Map();
+    for(const it of (Array.isArray(raw)?raw:[])){if(!it||!it.id)continue;const fx=fromCloud(it);if(fx.id)remoteMap.set(fx.id,fx)}
+    if(opt.deletedId){remoteMap.delete(opt.deletedId);cloudDeleted.add(opt.deletedId)}
+    let changed=false;const localMap=new Map(entries.map(e=>[e.id,e]));
+    for(const [id,re] of remoteMap){if(cloudDeleted.has(id))continue;const le=localMap.get(id);
+      if(!le){entries.push(re);localMap.set(id,re);await saveEntry(re);changed=true}
+      else if(!opt.skipCommentMerge){const m=mergeComments(le.comments,re.comments);if(m.added){le.comments=m.list;await saveEntry(le);changed=true}}}
+    const out=entries.slice().sort((a,b)=>b.ts-a.ts).map(toCloud);
+    if(opt.push||changed||out.length!==remoteMap.size||opt.deletedId){
+      const pr=await fetch(CLOUD_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(out),signal:AbortSignal.timeout(20000)});
+      if(!pr.ok)throw new Error('HTTP '+pr.status)}
+    syncState='已同步 '+hm(new Date);
+    if(changed){render();if(stack.includes('detail')&&cur){const fresh=entries.find(x=>x.id===cur.id);if(fresh){cur=fresh;drawDetail()}}}
+    if(opt.manual)toast('云端已同步')}
+  catch(err){syncState='同步失败';if(opt.manual)toast('云端同步失败：'+err.message)}
+  finally{syncing=false;if(tab==='settings'&&!stack.length)render()}}
 
 /* 外观 */
 const mq=matchMedia('(prefers-color-scheme: dark)');
@@ -226,7 +261,7 @@ let pendOk;
 function confirmSheet(title,label,fn){pendOk=fn;sheet(`<div class="group"><div class="cell meta">${esc(title)}</div><button class="cell" style="color:#ff3b30;justify-content:center" data-act="ok">${label}</button></div><button class="primary" data-act="close">取消</button>`)}
 /* 首页三个板块 */
 function card(e){const f=e.font?`style="font-family:${esc(fontCSS(e.font))}"`:'';
-  return`<div class="swipe"><button class="del" data-del="${e.id}">删除</button><div class="item" data-id="${e.id}"><div class="meta">${fmt(e.ts)} · ${TPL[e.tpl]}${e.meta.mood?' · '+esc(e.meta.mood):''}</div>${e.title?`<b>${esc(e.title)}</b>`:''}<div class="clamp" ${f}>${e.html}</div>
+  return`<div class="swipe"><button class="del" data-del="${e.id}">删除</button><div class="item" data-id="${e.id}"><div class="meta">${fmt(e.ts)} · ${TPL[e.tpl]}${e.meta.author?' · '+esc(e.meta.author):''}${e.meta.mood?' · '+esc(e.meta.mood):''}</div>${e.title?`<b>${esc(e.title)}</b>`:''}<div class="clamp" ${f}>${e.html}</div>
   ${e.photos.length?`<div class="minis">${e.photos.slice(0,4).map(s=>`<img src="${s}" alt="">`).join('')}</div>`:''}${e.audios.length||e.comments.length?`<div class="meta">${e.audios.length?`语音 ${e.audios.length}　`:''}${e.comments.length?`评论 ${e.comments.length}`:''}</div>`:''}</div></div>`}
 function list(){const q=query.toLowerCase(),priv=tab==='private';
   const l=entries.filter(e=>e.private===priv&&(e.title+plain(e.html)).toLowerCase().includes(q)).sort((a,b)=>b.ts-a.ts);
@@ -240,7 +275,7 @@ function render(){theme();$$('[data-tab]').forEach(b=>b.classList.toggle('on',b.
     <div class="seg">${[['auto','跟随系统'],['light','浅色'],['dark','深色']].map(([k,v])=>`<button data-look="${k}" class="${set.appearance===k?'on':''}">${v}</button>`).join('')}</div>
     <div class="group"><button class="cell" data-act="glass"><span>液态玻璃</span><span class="switch ${set.glass?'on':''}"></span></button>${cell('默认版式',TPL[set.tpl],'data-act="tpl"')}${cell('字体',esc(set.font||'系统'),'data-act="font"')}</div>
     <div class="group">${cell('接口配置',set.api.model?esc(set.api.model):'未配置','data-act="api"')}${cell('评论人设',personas.length+' 个','data-act="personas"')}${cell('私密空间密码',set.pin?'已开启':'未开启','data-act="pin"')}</div>
-    <div class="group">${cell('每日提醒',set.remind.on?set.remind.time:'关闭','data-act="remind"')}</div>
+    <div class="group">${cell('云端同步',syncState,'data-act="sync"')}${cell('每日提醒',set.remind.on?set.remind.time:'关闭','data-act="remind"')}</div>
     <div class="group">${cell('导出备份',entries.length+' 篇','data-act="backup"')}${cell('导入备份','','data-act="restore"')}</div>
     <div class="group">${cell('版本与更新','v'+APP_VERSION,'data-act="check"')}</div></div>`;return}
   m.innerHTML=`<div class="large">${tab==='private'?'私密空间':'日记'}</div><input class="search" id="search" placeholder="搜索" value="${esc(query)}">
@@ -261,8 +296,9 @@ app.addEventListener('touchend',e=>{if(ex!==null&&e.changedTouches[0].clientX-ex
 /* 详情 */
 let drawJob=0;
 async function drawDetail(){const mine=++drawJob,e=cur;
+  const cHtml=e.comments.length?`<div class="group">${e.comments.map((c,i)=>{const p=personas.find(x=>x.id===c.pid||x.name===c.name);return`<div class="comment">${avatar(c.me?set.avatar:p?.avatar,c.name)}<div class="grow"><b>${esc(c.name)}</b>${c.me?'':`<span class="tag">${c.name==='沈语难'&&!p?'AI':'人设'}</span>`}<div>${esc(c.text)}</div><div class="meta">${fmt(c.ts)}　${c.me||!p?'':`<button data-reply="${i}">回复</button>　`}<button data-rmc="${i}">删除</button></div></div></div>`}).join('')}</div>`:'';
   $('#below').innerHTML=e.audios.map(a=>`<div class="voice"><audio controls src="${a.data}"></audio></div>`).join('')+
-   (e.private?`<div style="height:12px"></div><button class="primary" data-act="invite">邀请人设评论</button>${e.comments.length?`<div class="group">${e.comments.map((c,i)=>{const p=personas.find(x=>x.id===c.pid);return`<div class="comment">${avatar(c.me?set.avatar:p?.avatar,c.name)}<div class="grow"><b>${esc(c.name)}</b>${c.me?'':'<span class="tag">人设</span>'}<div>${esc(c.text)}</div><div class="meta">${fmt(c.ts)}　${c.me?'':`<button data-reply="${i}">回复</button>　`}<button data-rmc="${i}">删除</button></div></div></div>`}).join('')}</div>`:''}`:'');
+   (e.private?`<div style="height:12px"></div><button class="primary" data-act="invite">邀请人设评论</button>`:e.comments.length?`<div style="height:12px"></div>`:'')+cHtml;
   try{const c=await renderEntry(e,'own',{bare:true});if(mine===drawJob)$('#shot').src=c.toDataURL()}catch(err){toast(err.message==='long'?'这篇太长，无法生成版式预览':'版式预览生成失败')}}
 function openDetail(e){cur=e;$('#shot').removeAttribute('src');push('detail');drawDetail()}
 
@@ -496,8 +532,10 @@ async function ask(pid,e,reply){const p=personas.find(x=>x.id===pid);if(!p)retur
     const j=await api('/chat/completions',{model:set.api.model,messages:[{role:'system',content:`你扮演「${p.name}」。设定：${p.prompt}\n你在朋友的私密日记下留言。用符合设定的口吻写一条简短中文评论，不超过80字，不用表情符号，只输出评论内容。如果日记里流露出伤害自己或处境危险的迹象，放下角色口吻，认真关心对方，并建议马上联系信任的人或当地急救、心理援助热线。`},
       {role:'user',content:`日记标题：${e.title||'无'}\n正文：${plain(e.html)}${thread?`\n\n之前的对话：\n${thread}`:''}${reply?`\n\n对方回复你：${reply}`:''}`}]});
     const t=j.choices?.[0]?.message?.content?.trim();if(!t)throw new Error('接口没有返回内容');
-    const live=entries.find(x=>x.id===e.id);if(!live)return;if(reply)live.comments.push({name:set.name,pid,text:reply,ts:Date.now(),me:true});live.comments.push({name:p.name,pid,text:t,ts:Date.now()});
-    await saveEntry(live);if(cur?.id===live.id){cur=live;drawDetail()}}catch(err){toast(err.name==='TimeoutError'?'接口超时':err.message==='Failed to fetch'?'连不上接口，检查地址或跨域限制':err.message)}finally{busy.delete(k)}}
+    const live=entries.find(x=>x.id===e.id);if(!live)return;
+    if(reply)live.comments.push({id:'c_'+Date.now()+'_m',name:set.name,pid,text:reply,ts:Date.now(),me:true});
+    live.comments.push({id:'c_'+(Date.now()+1)+'_p',name:p.name,pid,text:t,ts:Date.now()});
+    await saveEntry(live);if(cur?.id===live.id){cur=live;drawDetail()}syncCloud({push:true})}catch(err){toast(err.name==='TimeoutError'?'接口超时':err.message==='Failed to fetch'?'连不上接口，检查地址或跨域限制':err.message)}finally{busy.delete(k)}}
 
 /* 提醒 */
 function remindSheet(){const r=set.remind;sheet(`<div class="sh">每日提醒</div><div class="group"><button class="cell" data-act="rOn"><span>开启</span><span class="switch ${r.on?'on':''}"></span></button><label class="cell">时间<input type="time" id="rt" value="${r.time}"></label></div>
@@ -536,11 +574,11 @@ const ACT={
   cancel:()=>{const quit=()=>{stopMedia();dirty=false;pop()};dirty||rec?confirmSheet('这次的改动还没有保存','放弃更改',quit):quit()},
   save:async()=>{if(rec)return toast('请先结束录音');stopMedia();draft.title=$('#title').value.trim();draft.html=clean($('#editor').innerHTML);
     if(!draft.title&&!plain(draft.html).trim()&&!draft.photos.length&&!draft.audios.length)return toast('还没有写内容');
-    const e=draft;entries=entries.filter(x=>x.id!==e.id).concat(e);await saveEntry(e);dirty=false;pop();if(!stack.length)tab=e.private?'private':'diary';render();if(stack.includes('detail')){cur=e;drawDetail()}},
+    const e=draft;entries=entries.filter(x=>x.id!==e.id).concat(e);await saveEntry(e);dirty=false;pop();if(!stack.length)tab=e.private?'private':'diary';render();if(stack.includes('detail')){cur=e;drawDetail()}syncCloud({push:true})},
   editCur:()=>{closeSheet();openEdit(cur)},
   more:()=>sheet(`<div class="group"><button class="cell" data-act="like">${cur.liked?'取消喜欢':'喜欢'}</button><button class="cell" data-act="copy">复制文字</button><button class="cell" data-act="move">${cur.private?'移到日记':'移到私密空间'}</button><button class="cell" style="color:#ff3b30" data-act="remove">删除</button></div><button class="primary" data-act="close">取消</button>`),
-  like:()=>{cur.liked=!cur.liked;saveEntry(cur);closeSheet();drawDetail()},
-  move:()=>{cur.private=!cur.private;saveEntry(cur);closeSheet();drawDetail();render();toast(cur.private?'已移到私密空间':'已移到日记')},
+  like:()=>{cur.liked=!cur.liked;saveEntry(cur);closeSheet();drawDetail();syncCloud({push:true})},
+  move:()=>{cur.private=!cur.private;saveEntry(cur);closeSheet();drawDetail();render();toast(cur.private?'已移到私密空间':'已移到日记');syncCloud({push:true})},
   remove:()=>confirmSheet('删除后无法找回','删除这篇',()=>{del(cur.id);pop()}),
   copy:()=>{navigator.clipboard?.writeText((cur.title?cur.title+'\n':'')+plain(cur.html)).then(()=>toast('已复制'),()=>toast('复制失败'));closeSheet()},
   share:shareSheet, fold, saveImg, withC:()=>{withComments=!withComments;$('#cSw').classList.toggle('on',withComments);makeImage()},
@@ -554,9 +592,11 @@ const ACT={
   upload:()=>$('#fFont').click(),
   tpl:()=>{const now=stack.at(-1)==='edit'?draft.tpl:set.tpl;sheet(`<div class="sh">版式</div><div class="group">${Object.entries(TPL).map(([k,v])=>`<button class="cell" data-tpl="${k}"><span>${v}</span><span>${k===now?'✓':''}</span></button>`).join('')}</div>`)},
   info:()=>sheet(`<div class="sh">这一篇的署名</div><div class="group">${[['source','出处','书名或章节'],['author','作者',set.name],['from','设备','iPhone'],['place','地点','上海'],['mood','心情','平静']].map(([k,v,ph])=>`<label class="cell">${v}<input data-meta="${k}" value="${esc(draft.meta[k])}" placeholder="${esc(ph)}"></label>`).join('')}</div><button class="primary" data-act="close">完成</button>`),
-  profile:()=>sheet(`<div class="sh">我的资料</div><div class="group"><button class="cell" data-act="avatar"><span>头像</span>${avatar(set.avatar,set.name)}</button><label class="cell">昵称<input data-set="name" value="${esc(set.name)}"></label><label class="cell">账号<input data-set="handle" value="${esc(set.handle)}" autocapitalize="off"></label></div><button class="primary" data-act="close">完成</button>`),
+  profile:()=>sheet(`<div class="sh">我的资料</div><div class="group"><button class="cell" data-act="avatar"><span>头像</span>${avatar(set.avatar,set.name)}</button><label class="cell">昵称<input data-set="name" value="${esc(set.name)}"></label><label class="cell">账号<input data-set="handle" value="${esc(set.handle)}" autocapitalize="off"></label></div><button class="primary" data-act="profileDone">完成</button>`),
+  profileDone:()=>{document.querySelectorAll('#sheet [data-set]').forEach(el=>{set[el.dataset.set]=el.value});saveSet();render();closeSheet();toast('资料已保存')},
   avatar:()=>{avatarFor='me';$('#fAvatar').click()}, pav:()=>{pd.name=$('#pn').value;pd.prompt=$('#pp').value;avatarFor='persona';$('#fAvatar').click()},
   glass:()=>{set.glass=!set.glass;saveSet();render()},
+  sync:()=>{toast('正在同步…');syncCloud({manual:true})},
   api:apiSheet, models, personas:personaSheet,
   psave:()=>{pd.name=$('#pn').value.trim();pd.prompt=$('#pp').value.trim();if(!pd.name)return toast('请填写名字');personas=personas.filter(p=>p.id!==pd.id).concat(pd);savePersonas();render();personaSheet()},
   pdel:()=>{personas=personas.filter(p=>p.id!==pd.id);savePersonas();render();personaSheet()},
@@ -572,13 +612,15 @@ const ACT={
   check:()=>checkUpdate(true), update, later:()=>$('#modal').classList.remove('on')
 };
 let avatarFor='me',replyTo='';
-$('#fAvatar').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const src=await shrink(f,240);
-  if(avatarFor==='me'){set.avatar=src;saveSet();render();ACT.profile()}else{pd.avatar=src;personaForm()}};
+$('#fAvatar').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{const src=await shrink(f,240);
+    if(avatarFor==='me'){set.avatar=src;await saveSet();render();ACT.profile();toast('头像已保存')}
+    else{pd.avatar=src;personaForm()}}catch(err){toast('头像读取失败，换张图试试')}};
 $('#fBackup').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
   try{const j=JSON.parse(await f.text());for(const raw of j.entries){const x=fixEntry(raw);if(!x.id)continue;entries=entries.filter(y=>y.id!==x.id).concat(x);await saveEntry(x)}
     for(const p of j.personas||[]){const q={id:str(p.id).replace(/[^\w-]/g,''),name:str(p.name),prompt:str(p.prompt),avatar:safeSrc(p.avatar,'image/')?p.avatar:''};personas=personas.filter(y=>y.id!==q.id).concat(q)}
-    savePersonas();render();toast('导入完成')}catch(err){toast('备份文件无法识别')}};
-function del(id){entries=entries.filter(e=>e.id!==id);persist('entries',s=>s.delete(id));render()}
+    savePersonas();render();syncCloud({push:true});toast('导入完成')}catch(err){toast('备份文件无法识别')}};
+function del(id){entries=entries.filter(e=>e.id!==id);persist('entries',s=>s.delete(id));render();syncCloud({push:true,deletedId:id})}
 document.addEventListener('input',ev=>{const t=ev.target,d=t.dataset;
   if(d.meta){draft.meta[d.meta]=t.value;dirty=true;paper()}
   else if(d.set){set[d.set]=t.value;saveSet();render()}
@@ -599,18 +641,24 @@ document.addEventListener('click',ev=>{const t=ev.target.closest('button,.item')
   else if(d.pedit!==undefined)personaEdit(d.pedit);
   else if(d.ask){closeSheet();ask(d.ask,cur)}
   else if(d.reply){const c=cur.comments[d.reply];replyTo=c.pid;sheet(`<div class="sh">回复 ${esc(c.name)}</div><textarea class="box" id="rp" rows="3"></textarea><button class="primary" data-act="sendReply">发送</button>`)}
-  else if(d.rmc){cur.comments.splice(d.rmc,1);saveEntry(cur);drawDetail()}
+  else if(d.rmc){cur.comments.splice(d.rmc,1);saveEntry(cur);drawDetail();syncCloud({push:true,skipCommentMerge:true})}
   else if(d.rmp){draft.photos.splice(d.rmp,1);dirty=true;attach()}
   else if(d.rma){draft.audios.splice(d.rma,1);dirty=true;attach()}});
 /* 启动 */
 (async()=>{db=await openDB();
-  if(db){try{const s=await tx('kv','readonly',s=>s.get('set'))||{};for(const k in set)if(k in s)set[k]=typeof set[k]==='object'&&set[k]?{...set[k],...s[k]}:s[k];
+  const ls=readLS()||{};let ds={};
+  if(db){try{ds=await tx('kv','readonly',s=>s.get('set'))||{};
     personas=await tx('kv','readonly',s=>s.get('personas'))||[];entries=(await tx('entries','readonly',s=>s.getAll())||[]).map(fixEntry);
     fonts=await tx('fonts','readonly',s=>s.getAll())||[];for(const f of fonts)await regFont(f).catch(()=>{})}catch(e){}}
-  render();if(!db)toast('当前环境无法保存数据，请换浏览器打开');
+  const s=(ls._at||0)>(ds._at||0)?{...ds,...ls}:{...ls,...ds};
+  for(const k in set)if(k in s)set[k]=typeof set[k]==='object'&&set[k]?{...set[k],...s[k]}:s[k];
+  set._at=Math.max(ls._at||0,ds._at||0);
+  render();if(!db&&!localStorage)toast('当前环境无法保存数据，请换浏览器打开');
   if(location.protocol.startsWith('http')){navigator.serviceWorker?.register('sw.js').catch(()=>{});
-    if(set.seen&&set.seen<BUILD)modal('已更新到 v'+APP_VERSION,NOTES,false,false);set.seen=BUILD;saveSet();checkUpdate()}
-  setInterval(tick,20000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();checkUpdate()}})})();
+    if(set.seen&&set.seen<BUILD)modal('已更新到 v'+APP_VERSION,NOTES,false,false);set.seen=BUILD;saveSet();checkUpdate();syncCloud()}
+  setInterval(tick,20000);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){writeLS()}else{tick();checkUpdate();syncCloud()}});
+  addEventListener('pagehide',writeLS)})();
 </script>
 </body>
 </html>
