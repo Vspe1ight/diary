@@ -1,0 +1,35 @@
+name: diary-reminder
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    env:
+      DIARY_PUSH: ${{ secrets.DIARY_PUSH }}
+      MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: due
+        run: python push/send.py due >> "$GITHUB_OUTPUT"
+      - id: sent
+        if: steps.due.outputs.due == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.flag
+          key: diary-sent-${{ steps.due.outputs.key }}
+          lookup-only: true
+      - id: send
+        if: steps.due.outputs.due == 'true' && (env.MANUAL == 'true' || steps.sent.outputs.cache-hit != 'true')
+        run: |
+          pip install -q pywebpush
+          python push/send.py send
+          touch sent.flag
+      - if: steps.send.outcome == 'success' && env.MANUAL != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sent.flag
+          key: diary-sent-${{ steps.due.outputs.key }}
