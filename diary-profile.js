@@ -1,12 +1,12 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.9.1';
-  const PATCH_BUILD=291;
+  const PATCH_VERSION='2.9.2';
+  const PATCH_BUILD=292;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '修复广场加载卡死问题：解决头衔徽章在广场实时刷新时的循环重绘 bug',
-    '优化头衔请求响应处理，避免异常响应头影响广场列表读取',
-    '保留 v2.9.0 全部头衔、成就、隐藏彩蛋与主账号册封管理功能'
+    '修复广场头衔撞车：你的昵称与哥哥分开显示各自头衔（你戴 V我五十，哥哥戴 V你五十）',
+    '补上广场本机头像显示，发帖和评论自动显示头像',
+    '增加广场底部留白，避免最后一条动态被底部导航栏遮挡'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -51,7 +51,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.9.1 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.2 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
