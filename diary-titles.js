@@ -5,6 +5,7 @@
   const PUB_URL=API_ORIGIN+'/api/public';
   const PUB_TITLES_LS='vv-public-titles-v1';
   const MY_TITLES_LS='vv-my-titles-v1';
+  const OWNER_CUSTOM_LS='vv-owner-custom-v1';
   const INVIS_RE=/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
   const STYLES=[
@@ -44,10 +45,21 @@
   const safeStyle=s=>STYLE_SET.has(s)?s:'fog-gray';
   const eHtml=s=>typeof esc==='function'?esc(s):String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const chev=()=>typeof ic==='function'?ic('chev'):'';
+  const safeHttps=raw=>{
+    const s=cleanStr(raw);
+    if(!s||s.length>1000||!/^https:\/\/[^\s"'<>\\]+$/i.test(s))return '';
+    try{const u=new URL(s);return(u.protocol==='https:'&&!u.username&&!u.password&&u.hostname.includes('.'))?u.href:''}catch{return ''}
+  };
+  const safeImgSrc=raw=>{
+    if(typeof raw!=='string')return '';
+    if(raw.startsWith('data:image/'))return raw;
+    return safeHttps(raw);
+  };
 
   let publicMap={};
   let lastPublicItems=[];
   let myData=null;
+  let ownerCustomCache=null;
   let workerOutdated=false;
   let busy=false;
   let decoratingPlaza=false;
@@ -63,9 +75,23 @@
     const md=JSON.parse(localStorage.getItem(MY_TITLES_LS)||'null');
     if(md&&typeof md==='object')myData=md;
   }catch{}
+  try{
+    const oc=JSON.parse(localStorage.getItem(OWNER_CUSTOM_LS)||'null');
+    if(oc&&oc.text)ownerCustomCache=oc;
+  }catch{}
 
   const savePubMap=()=>{try{localStorage.setItem(PUB_TITLES_LS,JSON.stringify(publicMap))}catch{}};
-  const saveMyData=()=>{try{if(myData)localStorage.setItem(MY_TITLES_LS,JSON.stringify(myData));else localStorage.removeItem(MY_TITLES_LS)}catch{}};
+  const saveMyData=()=>{
+    try{
+      if(myData){
+        localStorage.setItem(MY_TITLES_LS,JSON.stringify(myData));
+        if(myData.ownerCustom?.text){
+          ownerCustomCache=myData.ownerCustom;
+          localStorage.setItem(OWNER_CUSTOM_LS,JSON.stringify(ownerCustomCache));
+        }
+      }else localStorage.removeItem(MY_TITLES_LS);
+    }catch{}
+  };
 
   const injectStyle=()=>{
     if(document.getElementById('vv-title-style'))return;
@@ -116,7 +142,9 @@
       '.vv-t-uhead{display:flex;align-items:center;justify-content:space-between;gap:8px}',
       '.vv-t-uglist{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}',
       '.vv-t-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px}',
-      '.vv-t-mini{font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(128,128,128,.14);color:var(--text)}'
+      '.vv-t-mini{font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(128,128,128,.14);color:var(--text)}',
+      '#vv-plaza-feed{padding-bottom:calc(env(safe-area-inset-bottom) + 56px)}',
+      '#vv-plaza-feed article.item:last-child{margin-bottom:24px}'
     ].join('\n');
     document.head.appendChild(st);
   };
@@ -132,15 +160,90 @@
     return s;
   };
 
-  const getTitleObj=(userId)=>{
-    if(!userId)return null;
-    if(publicMap&&publicMap[userId]?.text)return publicMap[userId];
-    if(myData&&myData.userId===userId&&myData.activeTitle?.text)return myData.activeTitle;
-    return null;
+  const getToken=()=>window.__vvAccount?.getToken?.()||'';
+  const getMeta=()=>window.__vvAccount?.getMeta?.()||null;
+  const getLocalName=()=>cleanStr(typeof set!=='undefined'&&set?.name?set.name:'');
+  const getLocalAvatar=()=>safeImgSrc(typeof set!=='undefined'&&set?.avatar?set.avatar:'');
+
+  const getTitleObj=(userId,authorName='')=>{
+    const aName=cleanStr(authorName);
+    const meta=getMeta();
+    const myName=getLocalName();
+    const aiName=cleanStr(meta?.profile?.name||'沈语难');
+    const isOwnerCtx=!!(myData?.isOwner??meta?.isOwner);
+    const isOwnerTarget=userId==='owner'||(!userId&&isOwnerCtx&&aName&&(aName===myName||aName==='VV'));
+
+    if(!isOwnerTarget){
+      if(!userId)return null;
+      if(publicMap&&publicMap[userId]?.text)return publicMap[userId];
+      if(myData&&myData.userId===userId&&myData.activeTitle?.text)return myData.activeTitle;
+      return null;
+    }
+
+    const active=(myData?.userId==='owner'&&myData?.activeTitle?.text?myData.activeTitle:null)
+      ||(publicMap?.owner?.text?publicMap.owner:null);
+    const ownerRow=Array.isArray(myData?.users)?myData.users.find(u=>u.id==='owner'):null;
+    const grantedList=Array.isArray(ownerRow?.granted)?ownerRow.granted
+      :(Array.isArray(myData?.available)?myData.available.filter(t=>t.source==='granted'):[]);
+    const latestGranted=grantedList.length?grantedList[grantedList.length-1]:null;
+    const custom=(myData?.ownerCustom?.text?myData.ownerCustom:null)
+      ||(Array.isArray(myData?.available)?myData.available.find(t=>t.source==='owner'&&t.text):null)
+      ||(ownerCustomCache?.text?ownerCustomCache:null);
+
+    const isCompanion=!!(aName&&aName===aiName&&aName!==myName);
+    if(isCompanion){
+      if(active?.source==='granted'&&active.text)return active;
+      if(latestGranted?.text)return{...latestGranted,source:'granted'};
+      if(publicMap?.owner?.source==='granted'&&publicMap.owner.text)return publicMap.owner;
+      return active;
+    }
+
+    if(myData?.equippedId==='none'&&(!aName||aName===myName||aName==='VV'))return null;
+    if(active?.source==='achievement'&&active.text)return active;
+    if(custom?.text)return{...custom,source:'owner'};
+    if(active?.source==='owner'&&active.text)return active;
+    if(publicMap?.owner?.text==='V你五十'){
+      return{id:'owner_default',text:'V我五十',style:'liquid-silver',source:'owner'};
+    }
+    return active;
   };
 
-  const makeBadge=(userId,extraCls='')=>{
-    const t=getTitleObj(userId);
+  const resolvePlazaAvatar=(authorName,existingUrl,authorId)=>{
+    const existing=safeImgSrc(existingUrl);
+    if(existing)return existing;
+    const n=cleanStr(authorName);
+    const meta=getMeta();
+    const aiName=cleanStr(meta?.profile?.name||'沈语难');
+    const aiAv=safeImgSrc(meta?.profile?.avatar||'');
+    const myName=getLocalName();
+    const myAv=getLocalAvatar();
+    if(aiAv&&n&&n===aiName)return aiAv;
+    if(myAv&&n&&(n===myName||n==='VV'||(authorId==='owner'&&n!==aiName)))return myAv;
+    return '';
+  };
+
+  const applyAvatar=(avEl,authorName,existingUrl,authorId)=>{
+    if(!avEl)return;
+    const want=resolvePlazaAvatar(authorName,existingUrl,authorId);
+    if(!want)return;
+    const curImg=avEl.querySelector('img');
+    if(curImg&&avEl.dataset.vvAvSrc===want)return;
+    avEl.dataset.vvAvSrc=want;
+    const img=document.createElement('img');
+    img.src=want;
+    img.alt='';
+    img.referrerPolicy='no-referrer';
+    img.style.cssText='width:100%;height:100%;object-fit:cover;display:block';
+    img.onerror=()=>{
+      delete avEl.dataset.vvAvSrc;
+      img.remove();
+      if(!avEl.textContent)avEl.textContent=[...cleanStr(authorName||'·')][0]||'·';
+    };
+    avEl.replaceChildren(img);
+  };
+
+  const makeBadge=(userId,extraCls='',authorName='')=>{
+    const t=getTitleObj(userId,authorName);
     if(!t||!t.text)return null;
     return makePillEl(t.text,t.style,extraCls);
   };
@@ -169,9 +272,6 @@
     decoratePlaza();
   };
 
-  const getToken=()=>window.__vvAccount?.getToken?.()||'';
-  const getMeta=()=>window.__vvAccount?.getMeta?.()||null;
-
   const startPlazaObserve=()=>{
     const mainEl=document.getElementById('main');
     if(plazaObserver&&mainEl){
@@ -192,16 +292,21 @@
         const art=articles[i];
         const post=lastPublicItems[i];
         if(!post)continue;
+        const postAv=art.querySelector('.vv-plaza-head .av');
+        if(postAv)applyAvatar(postAv,post.author,post.authorAvatar,post.authorId);
         const who=art.querySelector('.vv-plaza-who');
-        if(who)applyBadge(who,getTitleObj(post.authorId),null);
+        if(who)applyBadge(who,getTitleObj(post.authorId,post.author),null);
         const cs=Array.isArray(post.comments)?post.comments.filter(Boolean):[];
         const cNodes=[...art.querySelectorAll('.vv-cmt')];
         for(let j=0;j<cNodes.length;j++){
           const c=cs[j];
+          if(!c)continue;
+          const cAv=cNodes[j].querySelector('.av');
+          if(cAv)applyAvatar(cAv,c.author||c.name,c.authorAvatar,c.authorId);
           const main=cNodes[j].querySelector('.vv-cmt-main');
           const bTag=main?.querySelector('b');
-          if(!c||!main||!bTag)continue;
-          applyBadge(main,getTitleObj(c.authorId),bTag);
+          if(!main||!bTag)continue;
+          applyBadge(main,getTitleObj(c.authorId,c.author||c.name),bTag);
         }
       }
     }catch(e){
@@ -278,25 +383,28 @@
     if(method==='POST'&&typeof init?.body==='string'){
       const tok=getToken();
       const meta=getMeta();
+      const myHttpsAv=safeHttps(typeof set!=='undefined'?set?.avatar:'');
       let nextInit=init;
       let postedItem=null;
       try{
         const body=JSON.parse(init.body);
         if(body&&typeof body==='object'&&body.id){
           const prev=lastPublicItems.find(x=>String(x.id)===String(body.id));
-          if(meta?.userId){
-            if(!prev){
-              if(!body.authorId){
-                body.authorId=meta.userId;
-                localPostIds.add(String(body.id));
-              }
-            }else if(Array.isArray(body.comments)){
-              const prevCIds=new Set((prev.comments||[]).filter(Boolean).map(c=>String(c.id||'')));
-              for(const c of body.comments){
-                if(c&&c.id&&!prevCIds.has(String(c.id))&&!c.authorId){
+          if(!prev){
+            if(meta?.userId&&!body.authorId){
+              body.authorId=meta.userId;
+              localPostIds.add(String(body.id));
+            }
+            if(myHttpsAv&&!body.authorAvatar)body.authorAvatar=myHttpsAv;
+          }else if(Array.isArray(body.comments)){
+            const prevCIds=new Set((prev.comments||[]).filter(Boolean).map(c=>String(c.id||'')));
+            for(const c of body.comments){
+              if(c&&c.id&&!prevCIds.has(String(c.id))){
+                if(meta?.userId&&!c.authorId){
                   c.authorId=meta.userId;
                   localCommentIds.add(String(c.id));
                 }
+                if(myHttpsAv&&!c.authorAvatar)c.authorAvatar=myHttpsAv;
               }
             }
           }
@@ -426,11 +534,10 @@
   const statusText=()=>{
     const tok=getToken();
     if(!tok)return '未绑定';
-    if(myData?.activeTitle?.text)return myData.activeTitle.text;
-    if(myData?.equippedId==='none')return '已隐藏';
     const meta=getMeta();
-    const fallback=meta?.userId?publicMap[meta.userId]:null;
-    if(fallback?.text)return fallback.text;
+    const myTitle=getTitleObj(meta?.userId||'',getLocalName());
+    if(myTitle?.text)return myTitle.text;
+    if(myData?.equippedId==='none')return '已隐藏';
     return workerOutdated?'待升级':'管理';
   };
 
@@ -455,7 +562,8 @@
     const comp=document.getElementById('vv-companion');
     if(comp){
       const bRow=comp.querySelector('.grow b');
-      if(bRow)applyBadge(bRow,getTitleObj(getMeta()?.userId||''),null);
+      const m=getMeta();
+      if(bRow)applyBadge(bRow,getTitleObj(m?.userId||'',m?.profile?.name||''),null);
     }
   };
 
@@ -521,14 +629,14 @@
 
     const meta=getMeta();
     const isOwner=!!(myData?.isOwner??meta?.isOwner);
-    const myName=meta?.profile?.name||'我';
+    const myName=getLocalName()||meta?.profile?.name||'我';
     const stats=myData?.stats||{posts:0,comments:0,likes:0};
     const styles=Array.isArray(myData?.styles)&&myData.styles.length?myData.styles:STYLES;
     const catalog=Array.isArray(myData?.catalog)&&myData.catalog.length?myData.catalog:CATALOG_FALLBACK.map(a=>({...a,unlocked:false}));
     const available=Array.isArray(myData?.available)?myData.available:(isOwner?[{id:'owner_default',text:'V我五十',style:'liquid-silver',source:'owner'}]:[]);
     const equippedId=myData?.equippedId||(isOwner?'owner_default':'none');
-    const active=myData?.activeTitle||(isOwner?{text:'V我五十',style:'liquid-silver'}:null);
-    const ownerCustom=myData?.ownerCustom||{text:'V我五十',style:'liquid-silver'};
+    const ownerCustom=myData?.ownerCustom||ownerCustomCache||{text:'V我五十',style:'liquid-silver'};
+    const active=isOwner?getTitleObj('owner',myName):(myData?.activeTitle||null);
     let editOwnerStyle=ownerCustom.style||'liquid-silver';
 
     const warnHtml=workerOutdated
