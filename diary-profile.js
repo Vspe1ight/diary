@@ -1,12 +1,10 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.9.2';
-  const PATCH_BUILD=292;
+  const PATCH_VERSION='2.9.3';
+  const PATCH_BUILD=293;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '修复广场头衔显示冲突：不同账号将正确区分并显示各自头衔',
-    '补上广场本机头像显示，发帖和评论自动显示头像',
-    '增加广场底部留白，避免最后一条动态被底部导航栏遮挡'
+    '开放全员自定义头衔功能，所有已绑定账号均可自由编辑头衔文字与光效配色'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -51,7 +49,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.9.2 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.3 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
