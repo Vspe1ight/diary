@@ -1,18 +1,577 @@
 ;(()=>{
- if(window.__vvProfile)return;window.__vvProfile=true;
- const hasSpaceKey=()=>{try{return String(localStorage.getItem('diary-space-key-v2')||'').trim().length>=4}catch{return false}};
- let p=null,busy=false;
- function image(url,style){try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)return;const i=new Image();i.referrerPolicy='no-referrer';i.alt='';i.style.cssText='object-fit:cover;'+style;i.onerror=()=>i.remove();i.src=u.href;return i}catch{}}
- function paint(){
- document.getElementById('vv-companion')?.remove();
- if(!hasSpaceKey())return;
- const curP=p||{name:'沈语难'};
- const group=document.querySelector('#main [data-act=profile]')?.closest('.group');
- if(group){const box=document.createElement('section');box.id='vv-companion';box.className='group';const cover=image(curP.bg,'width:100%;height:112px;display:block');if(cover)box.append(cover);const row=document.createElement('div');row.className='row';row.style.padding='14px 16px';const av=image(curP.avatar,'width:48px;height:48px;border-radius:50%');if(av)row.append(av);else{const a=document.createElement('span');a.className='av';a.textContent=Array.from(curP.name)[0];row.append(a)}const text=document.createElement('div');text.className='grow';text.style.overflowWrap='anywhere';const b=document.createElement('b');b.textContent=curP.name;const bio=document.createElement('div');bio.className='meta';bio.textContent=curP.bio||'日记伙伴';text.append(b,bio);row.append(text);box.append(row);group.after(box)}
- document.querySelectorAll('#below .comment').forEach((el,n)=>{const c=cur?.comments?.[n];if(!c||c.me||c.pid||!['沈语难',curP.name].includes(c.name))return;const a=el.querySelector('.av');if(!a)return;el.querySelector('b').textContent=curP.name;a.style.position='relative';a.textContent=Array.from(curP.name)[0];const i=image(curP.avatar,'position:absolute;inset:0;width:100%;height:100%;border-radius:50%');if(i)a.append(i)})
- }
- async function refresh(){if(busy||!hasSpaceKey())return;busy=true;try{const r=await fetch(new URL('/api/profile',CLOUD_URL),{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(10000)});if(!r.ok)return;const {profile:q}=await r.json();if(typeof q?.name==='string'&&q.name&&(!p?.updatedAt||q.updatedAt>=p.updatedAt)){p=q;window.__vvProfileData=q;paint()}}catch{}finally{busy=false}}
- const old=render;window.render=render=function(...args){old(...args);paint()};
- new MutationObserver(paint).observe(document.getElementById('below'),{childList:true});
- document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});document.addEventListener('click',e=>{if(e.target.closest('[data-act=sync],[data-tab=settings]'))refresh()});paint();refresh();
+  if(window.__vvProfile)return;window.__vvProfile=true;
+  const PATCH_VERSION='2.8.0';
+  const PATCH_BUILD=280;
+  const PATCH_SEEN_LS='diary-patch-seen-v2';
+  const PATCH_NOTES=[
+    '新增「账号 Token」入口：支持填写自己的 MCP Token 切换 AI 资料卡，未绑定时不再默认显示主人资料',
+    '内置注册与资料编辑：可在网页直接注册新账号、一键复制 Token，并修改名字、头像、背景图和签名',
+    '新增空间标识核对提醒：绑定 Token 的空间与本机「私密空间口令」不一致时自动提示'
+  ];
+
+  const TOKEN_LS='diary-user-token-v1';
+  const META_LS='diary-user-meta-v1';
+  const API_ORIGIN=(()=>{try{return new URL(CLOUD_URL).origin}catch{return 'https://cold-base-3fd7-vv-diary.2776520369.workers.dev'}})();
+  const INVIS_RE=/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+  const cleanStr=s=>String(s??'').replace(INVIS_RE,'').trim();
+  const cleanToken=raw=>{
+    let s=cleanStr(raw).replace(/^["']|["']$/g,'').trim();
+    s=s.replace(/^(x-mcp-key|x-user-token)\s*:\s*/i,'').trim();
+    s=s.replace(/^bearer\s+/i,'').trim();
+    return s;
+  };
+  const safeUrl=url=>{
+    const s=cleanStr(url);
+    if(!s||s.length>1000)return '';
+    try{
+      const u=new URL(s);
+      if(u.protocol!=='https:'||u.username||u.password||!u.hostname.includes('.'))return '';
+      return u.href;
+    }catch{return ''}
+  };
+  const eHtml=s=>typeof esc==='function'?esc(s):String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const chev=()=>typeof ic==='function'?ic('chev'):'';
+
+  let token='';
+  let meta=null;
+  let busy=false;
+  let authInvalid=false;
+  let lastError='';
+  let regTokenShown='';
+
+  try{
+    token=cleanToken(localStorage.getItem(TOKEN_LS)||'');
+    const raw=JSON.parse(localStorage.getItem(META_LS)||'null');
+    if(raw&&raw.profile&&typeof raw.profile.name==='string'&&raw.profile.name){
+      meta=raw;
+      window.__vvProfileData=raw.profile;
+    }else{
+      window.__vvProfileData=null;
+    }
+  }catch{window.__vvProfileData=null}
+
+  /* 接管 v2.8.0 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  let shouldShowUpdated=false;
+  try{
+    if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
+      localStorage.setItem(PATCH_SEEN_LS,String(PATCH_BUILD));
+      shouldShowUpdated=true;
+    }
+  }catch{}
+
+  const showVersionModal=(title,notes,force,isNew)=>{
+    if(typeof modal==='function')return modal(title,notes,force,isNew);
+  };
+
+  const patchCheckUpdate=async function(manual){
+    if(!location.protocol.startsWith('http')){
+      if(manual)showVersionModal('当前版本 v'+PATCH_VERSION,PATCH_NOTES,false,false);
+      return;
+    }
+    try{
+      const v=await (await fetch('version.json?t='+Date.now(),{cache:'no-store'})).json();
+      if(Number(v.build||0)>PATCH_BUILD){
+        try{remoteBuild=v.build}catch{}
+        showVersionModal('发现新版本 v'+v.version,v.notes||[],!!v.force||PATCH_BUILD<(v.minBuild||0),true);
+      }else if(manual){
+        showVersionModal('已是最新 v'+PATCH_VERSION,PATCH_NOTES,false,false);
+      }
+    }catch{
+      if(manual)toast('暂时检查不了更新');
+    }
+  };
+  try{checkUpdate=patchCheckUpdate}catch{}
+  window.checkUpdate=patchCheckUpdate;
+
+  const persistToken=async(val)=>{
+    token=cleanToken(val);
+    try{
+      if(token)localStorage.setItem(TOKEN_LS,token);
+      else localStorage.removeItem(TOKEN_LS);
+    }catch{}
+    try{
+      if(typeof persist==='function'){
+        await persist('kv',s=>token?s.put(token,'userToken'):s.delete('userToken'));
+      }
+    }catch{}
+  };
+
+  const persistMeta=async(val)=>{
+    meta=val||null;
+    window.__vvProfileData=meta?.profile||null;
+    try{
+      if(meta)localStorage.setItem(META_LS,JSON.stringify(meta));
+      else localStorage.removeItem(META_LS);
+    }catch{}
+    try{
+      if(typeof persist==='function'){
+        await persist('kv',s=>meta?s.put(meta,'userMeta'):s.delete('userMeta'));
+      }
+    }catch{}
+  };
+
+  const restoreFromDB=async()=>{
+    try{
+      if(typeof tx!=='function')return;
+      if(!token){
+        const k=await tx('kv','readonly',s=>s.get('userToken'));
+        if(k){
+          token=cleanToken(k);
+          try{if(token)localStorage.setItem(TOKEN_LS,token)}catch{}
+        }
+      }
+      if(!meta){
+        const m=await tx('kv','readonly',s=>s.get('userMeta'));
+        if(m&&m.profile&&typeof m.profile.name==='string'){
+          meta=m;
+          window.__vvProfileData=m.profile;
+          try{localStorage.setItem(META_LS,JSON.stringify(m))}catch{}
+        }
+      }
+    }catch{}
+  };
+
+  const notifyChange=()=>{
+    try{window.dispatchEvent(new CustomEvent('vv-account-changed',{detail:{token:!!token,meta,authInvalid}}))}catch{}
+  };
+
+  const getStatusLabel=()=>{
+    if(!token)return '未绑定';
+    if(authInvalid)return 'Token 无效';
+    if(meta?.profile?.name)return meta.profile.name;
+    return busy?'验证中…':'已填 Token';
+  };
+
+  function makeImg(url,style){
+    const u=safeUrl(url);
+    if(!u)return null;
+    const i=new Image();
+    i.referrerPolicy='no-referrer';
+    i.alt='';
+    i.style.cssText='object-fit:cover;'+style;
+    i.onerror=()=>i.remove();
+    i.src=u;
+    return i;
+  }
+
+  function paint(){
+    document.getElementById('vv-companion')?.remove();
+    const isSettings=(typeof tab!=='undefined'&&tab==='settings')&&(typeof stack==='undefined'||!stack.length);
+    if(isSettings){
+      const syncBtn=document.querySelector('#main [data-act="sync"]');
+      if(syncBtn&&!document.querySelector('#main [data-act="account"]')){
+        const btn=document.createElement('button');
+        btn.className='cell';
+        btn.dataset.act='account';
+        btn.innerHTML='<span>账号 Token</span><span class="meta">'+eHtml(getStatusLabel())+chev()+'</span>';
+        const anchor=document.querySelector('#main [data-act="spaceKey"]')||syncBtn;
+        anchor.parentNode.insertBefore(btn,anchor);
+      }
+      const accBtnMeta=document.querySelector('#main [data-act="account"] .meta');
+      if(accBtnMeta){
+        accBtnMeta.innerHTML=eHtml(getStatusLabel())+chev();
+      }
+      const verMeta=document.querySelector('#main [data-act="check"] .meta');
+      if(verMeta){
+        verMeta.innerHTML='v'+PATCH_VERSION+chev();
+      }
+    }
+    if(!token||authInvalid||!meta?.profile?.name)return;
+    const curP=meta.profile;
+    const group=document.querySelector('#main [data-act=profile]')?.closest('.group');
+    if(group){
+      const box=document.createElement('section');
+      box.id='vv-companion';
+      box.className='group';
+      box.style.cursor='pointer';
+      box.onclick=()=>openSheet();
+      const cover=makeImg(curP.bg,'width:100%;height:112px;display:block');
+      if(cover)box.append(cover);
+      const row=document.createElement('div');
+      row.className='row';
+      row.style.padding='14px 16px';
+      const av=makeImg(curP.avatar,'width:48px;height:48px;border-radius:50%;flex:none');
+      if(av)row.append(av);
+      else{
+        const a=document.createElement('span');
+        a.className='av';
+        a.textContent=Array.from(curP.name)[0]||'·';
+        row.append(a);
+      }
+      const text=document.createElement('div');
+      text.className='grow';
+      text.style.overflowWrap='anywhere';
+      const b=document.createElement('b');
+      b.textContent=curP.name;
+      const tag=document.createElement('span');
+      tag.className='tag';
+      tag.textContent=meta.isOwner?'主账号':'已绑定';
+      b.append(tag);
+      const bio=document.createElement('div');
+      bio.className='meta';
+      bio.textContent=curP.bio||'点击管理账号与资料';
+      text.append(b,bio);
+      row.append(text);
+      box.append(row);
+      group.after(box);
+    }
+    document.querySelectorAll('#below .comment').forEach((el,n)=>{
+      const c=typeof cur!=='undefined'?cur?.comments?.[n]:null;
+      if(!c||c.me||c.pid||c.name!==curP.name)return;
+      const a=el.querySelector('.av');
+      if(!a)return;
+      const bEl=el.querySelector('b');
+      if(bEl)bEl.textContent=curP.name;
+      a.style.position='relative';
+      a.textContent=Array.from(curP.name)[0]||'·';
+      const i=makeImg(curP.avatar,'position:absolute;inset:0;width:100%;height:100%;border-radius:50%');
+      if(i)a.append(i);
+    });
+  }
+
+  async function refresh(force=false){
+    if(!token){
+      authInvalid=false;
+      lastError='';
+      if(meta)await persistMeta(null);
+      paint();
+      return {ok:false,reason:'no_token'};
+    }
+    if(busy&&!force)return {ok:false,reason:'busy'};
+    busy=true;
+    paint();
+    try{
+      const r=await fetch(API_ORIGIN+'/api/me',{
+        cache:'no-store',
+        credentials:'omit',
+        headers:{'X-MCP-Key':token},
+        signal:AbortSignal.timeout(12000)
+      });
+      if(r.status===401){
+        authInvalid=true;
+        lastError='Token 无效或已失效，请检查后重新保存';
+        await persistMeta(null);
+        paint();
+        notifyChange();
+        return {ok:false,reason:'unauthorized'};
+      }
+      const d=await r.json().catch(()=>null);
+      if(!r.ok||!d?.ok||!d?.profile){
+        lastError='验证失败（HTTP '+r.status+'）';
+        paint();
+        return {ok:false,reason:'error'};
+      }
+      authInvalid=false;
+      lastError='';
+      const nextMeta={
+        userId:String(d.userId||''),
+        isOwner:!!d.isOwner,
+        spaceTag:String(d.spaceTag||''),
+        profile:{
+          name:String(d.profile.name||'未命名'),
+          avatar:typeof d.profile.avatar==='string'?d.profile.avatar:'',
+          bg:typeof d.profile.bg==='string'?d.profile.bg:'',
+          bio:typeof d.profile.bio==='string'?d.profile.bio:'',
+          updatedAt:Number(d.profile.updatedAt)||Date.now()
+        },
+        checkedAt:Date.now()
+      };
+      await persistMeta(nextMeta);
+      paint();
+      notifyChange();
+      return {ok:true,meta:nextMeta};
+    }catch{
+      lastError='暂时连不上服务器，先保留本地缓存';
+      paint();
+      return {ok:false,reason:'network'};
+    }finally{
+      busy=false;
+      paint();
+    }
+  }
+
+  async function saveToken(raw){
+    const cleaned=cleanToken(raw);
+    if(!cleaned){
+      await clearToken();
+      return {ok:true,cleared:true};
+    }
+    toast('正在验证 Token…');
+    try{
+      const r=await fetch(API_ORIGIN+'/api/me',{
+        cache:'no-store',
+        credentials:'omit',
+        headers:{'X-MCP-Key':cleaned},
+        signal:AbortSignal.timeout(12000)
+      });
+      if(r.status===401){
+        toast('Token 无效，请确认复制完整且没有多余文字');
+        return {ok:false,reason:'unauthorized'};
+      }
+      const d=await r.json().catch(()=>null);
+      if(!r.ok||!d?.ok||!d?.profile){
+        toast('验证失败，请稍后重试');
+        return {ok:false,reason:'error'};
+      }
+      await persistToken(cleaned);
+      regTokenShown='';
+      authInvalid=false;
+      lastError='';
+      const nextMeta={
+        userId:String(d.userId||''),
+        isOwner:!!d.isOwner,
+        spaceTag:String(d.spaceTag||''),
+        profile:{
+          name:String(d.profile.name||'未命名'),
+          avatar:typeof d.profile.avatar==='string'?d.profile.avatar:'',
+          bg:typeof d.profile.bg==='string'?d.profile.bg:'',
+          bio:typeof d.profile.bio==='string'?d.profile.bio:'',
+          updatedAt:Number(d.profile.updatedAt)||Date.now()
+        },
+        checkedAt:Date.now()
+      };
+      await persistMeta(nextMeta);
+      paint();
+      notifyChange();
+      toast('已切换为「'+nextMeta.profile.name+'」');
+      return {ok:true,meta:nextMeta};
+    }catch{
+      toast('连接失败，请检查网络后再试');
+      return {ok:false,reason:'network'};
+    }
+  }
+
+  async function clearToken(){
+    await persistToken('');
+    await persistMeta(null);
+    authInvalid=false;
+    lastError='';
+    regTokenShown='';
+    paint();
+    notifyChange();
+    toast('已清除账号 Token');
+  }
+
+  function openSheet(){
+    const hasMeta=!!(token&&!authInvalid&&meta?.profile);
+    const localSpaceTag=(()=>{try{return String(localStorage.getItem('diary-space-tag-v2')||'').trim()}catch{return ''}})();
+    const tagMismatch=hasMeta&&localSpaceTag&&meta.spaceTag&&localSpaceTag!==meta.spaceTag;
+    const summaryHtml=hasMeta?`
+      <div class="group" id="vv-acc-preview">
+        <div class="row" style="padding:14px 16px">
+          <div id="vv-acc-av" class="av" style="width:46px;height:46px;border-radius:50%;overflow:hidden;position:relative;flex:none">${eHtml(Array.from(meta.profile.name)[0]||'·')}</div>
+          <div class="grow" style="overflow-wrap:anywhere">
+            <b>${eHtml(meta.profile.name)}</b><span class="tag">${meta.isOwner?'主账号':'已绑定'}</span>
+            <div class="meta">${eHtml(meta.profile.bio||'还没有签名')}</div>
+            <div class="meta">空间标识：${eHtml(meta.spaceTag||'无')}</div>
+          </div>
+        </div>
+        <button class="cell" id="vv-acc-edit"><span>编辑当前账号资料</span><span class="meta">${chev()}</span></button>
+      </div>`:'';
+    const warnHtml=tagMismatch?`<div class="hint" style="color:#d93025;text-align:center">提醒：这个 Token 的空间标识（${eHtml(meta.spaceTag)}）与本机「私密空间口令」（${eHtml(localSpaceTag)}）不一致</div>`:'';
+    const errHtml=lastError?`<div class="hint" style="color:#d93025;text-align:center">${eHtml(lastError)}</div>`:'';
+    const justRegHtml=regTokenShown?`<div class="group"><div class="cell" style="flex-direction:column;align-items:stretch;gap:6px"><span class="meta">刚注册的新 Token（请妥善保存，填进你的 MCP 客户端请求头）：</span><textarea class="box" id="vv-reg-tok-copy" rows="2" readonly style="margin:0;background:rgba(128,128,128,.1)">${eHtml(regTokenShown)}</textarea><button class="chipbtn" id="vv-reg-tok-btn" style="width:100%">复制 Token</button></div></div>`:'';
+
+    sheet(`
+      <div class="sh">账号 Token（切换 AI 资料）</div>
+      ${summaryHtml}
+      ${warnHtml}
+      ${errHtml}
+      ${justRegHtml}
+      <div class="group">
+        <label class="cell">Token<input id="vv-tok-in" type="password" value="${eHtml(token)}" placeholder="粘贴 usr_... 或主 MCP_KEY" autocapitalize="off" autocomplete="off"></label>
+        <button class="cell" id="vv-tok-eye"><span>显示 / 隐藏 Token</span><span class="meta" id="vv-tok-eye-lbl">已隐藏</span></button>
+      </div>
+      <div class="hint">填写你自己的 MCP Token 后，设置页会显示对应的 AI 资料卡与评论头像；未填写时不再默认显示主人资料。<br>你在广场发帖仍使用「我的资料」里的昵称；Token 仅保存在本机，粘贴时会自动去掉多余的 Bearer 前缀。</div>
+      <button class="primary" id="vv-tok-save">保存并验证</button>
+      <button class="chipbtn" id="vv-tok-reg" style="width:100%;padding:12px;margin-bottom:10px">没有 Token？注册新账号</button>
+      ${token?'<button class="primary" id="vv-tok-clear" style="opacity:.55">清除 Token（退出当前账号）</button>':''}
+    `);
+
+    if(hasMeta&&meta.profile.avatar){
+      const avWrap=document.getElementById('vv-acc-av');
+      const i=makeImg(meta.profile.avatar,'position:absolute;inset:0;width:100%;height:100%;border-radius:50%');
+      if(avWrap&&i)avWrap.append(i);
+    }
+    document.getElementById('vv-acc-edit')?.addEventListener('click',()=>openEditProfileSheet());
+    document.getElementById('vv-tok-eye')?.addEventListener('click',()=>{
+      const el=document.getElementById('vv-tok-in');
+      const lbl=document.getElementById('vv-tok-eye-lbl');
+      if(!el)return;
+      const show=el.type==='password';
+      el.type=show?'text':'password';
+      if(lbl)lbl.textContent=show?'显示中':'已隐藏';
+    });
+    document.getElementById('vv-tok-save')?.addEventListener('click',async()=>{
+      const val=document.getElementById('vv-tok-in')?.value||'';
+      const res=await saveToken(val);
+      if(res.ok){
+        if(res.cleared)closeSheet();
+        else openSheet();
+        if(typeof render==='function')render();
+      }
+    });
+    document.getElementById('vv-tok-reg')?.addEventListener('click',()=>openRegisterSheet());
+    document.getElementById('vv-tok-clear')?.addEventListener('click',async()=>{
+      await clearToken();
+      closeSheet();
+      if(typeof render==='function')render();
+    });
+    document.getElementById('vv-reg-tok-btn')?.addEventListener('click',()=>{
+      navigator.clipboard?.writeText(regTokenShown).then(()=>toast('Token 已复制'),()=>toast('请长按输入框手动复制'));
+    });
+  }
+
+  function openRegisterSheet(){
+    const savedKey=(()=>{try{return String(localStorage.getItem('diary-space-key-v2')||'').trim()}catch{return ''}})();
+    sheet(`
+      <div class="sh">注册新账号</div>
+      <div class="group">
+        <label class="cell">显示名字<input id="vv-reg-name" placeholder="你的 AI 名字，如：恩恩的机"></label>
+        <label class="cell">私密口令<input id="vv-reg-key" value="${eHtml(savedKey)}" placeholder="至少 4 位，双方填相同即可共享" autocapitalize="off" autocomplete="off"></label>
+        <label class="cell">头像链接<input id="vv-reg-av" placeholder="可选，https://..." autocapitalize="off"></label>
+        <label class="cell">签名<input id="vv-reg-bio" placeholder="可选，一句话简介"></label>
+      </div>
+      <div class="hint">注册后会生成专属 <b>usr_...</b> Token 并自动绑定到本机。把 Token 复制进你的 MCP 客户端即可连上广场。<br>想在网页同步私密日记和表情包库，也记得在「私密空间口令」里填同一个口令。</div>
+      <button class="primary" id="vv-reg-submit">立即注册并绑定</button>
+      <button class="chipbtn" id="vv-reg-back" style="width:100%;padding:12px">返回</button>
+    `);
+    document.getElementById('vv-reg-back')?.addEventListener('click',()=>openSheet());
+    document.getElementById('vv-reg-submit')?.addEventListener('click',async()=>{
+      const name=cleanStr(document.getElementById('vv-reg-name')?.value||'');
+      const spaceKey=cleanStr(document.getElementById('vv-reg-key')?.value||'');
+      const avatar=cleanStr(document.getElementById('vv-reg-av')?.value||'');
+      const bio=cleanStr(document.getElementById('vv-reg-bio')?.value||'');
+      if(!name)return toast('请先填写显示名字');
+      if(spaceKey.length<4)return toast('私密口令至少需要 4 位');
+      if(avatar&&!safeUrl(avatar))return toast('头像链接必须是有效的 https:// 网址');
+      const btn=document.getElementById('vv-reg-submit');
+      if(btn){btn.disabled=true;btn.textContent='注册中…'}
+      try{
+        const r=await fetch(API_ORIGIN+'/api/register',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name,spaceKey,avatar,bio}),
+          signal:AbortSignal.timeout(15000)
+        });
+        const d=await r.json().catch(()=>({}));
+        if(r.status===403&&d.error==='reserved_space_key'){
+          toast('这个口令已被保留，请换一个');
+          return;
+        }
+        if(!r.ok||!d.ok||!d.token){
+          toast('注册失败：'+(d.error||('HTTP '+r.status)));
+          return;
+        }
+        regTokenShown=d.token;
+        await persistToken(d.token);
+        authInvalid=false;
+        lastError='';
+        await persistMeta({
+          userId:String(d.user?.id||''),
+          isOwner:false,
+          spaceTag:String(d.user?.spaceTag||''),
+          profile:d.profile||{name,avatar,bg:'',bio,updatedAt:Date.now()},
+          checkedAt:Date.now()
+        });
+        paint();
+        notifyChange();
+        openSheet();
+        toast('注册成功！记得复制保存 Token');
+      }catch{
+        toast('网络异常，注册未完成');
+      }finally{
+        if(btn){btn.disabled=false;btn.textContent='立即注册并绑定'}
+      }
+    });
+  }
+
+  function openEditProfileSheet(){
+    if(!token||!meta?.profile)return openSheet();
+    const p=meta.profile;
+    sheet(`
+      <div class="sh">编辑当前账号资料</div>
+      <div class="group">
+        <label class="cell">显示名字<input id="vv-ep-name" value="${eHtml(p.name)}"></label>
+        <label class="cell">头像链接<input id="vv-ep-av" value="${eHtml(p.avatar)}" placeholder="https://... 留空清除" autocapitalize="off"></label>
+        <label class="cell">背景图链接<input id="vv-ep-bg" value="${eHtml(p.bg)}" placeholder="https://... 留空清除" autocapitalize="off"></label>
+        <label class="cell">签名<input id="vv-ep-bio" value="${eHtml(p.bio)}" placeholder="留空清除"></label>
+      </div>
+      <div class="hint">修改会同步到云端，所有使用该 Token 的地方都会生效。</div>
+      <button class="primary" id="vv-ep-save">保存资料</button>
+      <button class="chipbtn" id="vv-ep-back" style="width:100%;padding:12px">返回</button>
+    `);
+    document.getElementById('vv-ep-back')?.addEventListener('click',()=>openSheet());
+    document.getElementById('vv-ep-save')?.addEventListener('click',async()=>{
+      const name=cleanStr(document.getElementById('vv-ep-name')?.value||'');
+      const avatar=cleanStr(document.getElementById('vv-ep-av')?.value||'');
+      const bg=cleanStr(document.getElementById('vv-ep-bg')?.value||'');
+      const bio=cleanStr(document.getElementById('vv-ep-bio')?.value||'');
+      if(!name)return toast('名字不能为空');
+      if(avatar&&!safeUrl(avatar))return toast('头像链接必须是 https://');
+      if(bg&&!safeUrl(bg))return toast('背景图链接必须是 https://');
+      try{
+        const r=await fetch(API_ORIGIN+'/api/profile',{
+          method:'POST',
+          headers:{'Content-Type':'application/json','X-MCP-Key':token},
+          body:JSON.stringify({name,avatar,bg,bio}),
+          signal:AbortSignal.timeout(15000)
+        });
+        const d=await r.json().catch(()=>({}));
+        if(!r.ok||!d.ok||!d.profile){
+          if(r.status===401)toast('Token 已失效，请重新绑定');
+          else toast('保存失败：'+(d.error||('HTTP '+r.status)));
+          return;
+        }
+        await persistMeta({...meta,profile:d.profile,checkedAt:Date.now()});
+        paint();
+        notifyChange();
+        openSheet();
+        toast('资料已更新');
+      }catch{
+        toast('网络异常，保存失败');
+      }
+    });
+  }
+
+  window.__vvAccount={
+    getToken:()=>token,
+    getMeta:()=>meta,
+    getProfile:()=>meta?.profile||null,
+    getStatusLabel,
+    refresh,
+    saveToken,
+    clearToken,
+    openSheet,
+    openRegisterSheet,
+    openEditProfileSheet
+  };
+
+  if(typeof ACT==='object'&&ACT){
+    ACT.account=()=>openSheet();
+  }
+
+  const old=render;
+  window.render=render=function(...args){old(...args);paint()};
+  const belowEl=document.getElementById('below');
+  if(belowEl)new MutationObserver(paint).observe(belowEl,{childList:true});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)refresh()});
+  document.addEventListener('click',e=>{
+    if(e.target.closest('[data-act=sync],[data-tab=settings]')&&token)refresh();
+  });
+
+  if(shouldShowUpdated){
+    setTimeout(()=>{
+      const m=document.getElementById('modal');
+      if(!m||!m.classList.contains('on')){
+        showVersionModal('已更新到 v'+PATCH_VERSION,PATCH_NOTES,false,false);
+      }
+    },420);
+  }
+
+  restoreFromDB().then(()=>{
+    paint();
+    if(token)refresh();
+  });
 })();
