@@ -1,1 +1,1 @@
-{"version":"2.9.3","build":293,"force":false,"minBuild":0,"notes":["开放全员自定义头衔功能，所有已绑定账号均可自由编辑头衔文字与光效配色"]}
+{"version":"2.9.4","build":294,"force":false,"minBuild":0,"notes":["修复设置自定义背景图后，进入写日记或详情页时底层主页与按钮透出的问题"]}
