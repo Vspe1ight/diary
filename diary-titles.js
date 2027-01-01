@@ -51,6 +51,7 @@
   let workerOutdated=false;
   let busy=false;
   let decoratingPlaza=false;
+  let plazaObserver=null;
   const localPostIds=new Set();
   const localCommentIds=new Set();
 
@@ -123,8 +124,10 @@
 
   const makePillEl=(text,styleId,extraCls='')=>{
     const s=document.createElement('span');
-    s.className='vv-title-pill vv-ts-'+safeStyle(styleId)+(extraCls?' '+extraCls:'');
+    const st=safeStyle(styleId);
+    s.className='vv-title-pill vv-ts-'+st+(extraCls?' '+extraCls:'');
     s.dataset.vvTbadge='1';
+    s.dataset.vvTstyle=st;
     s.textContent=cleanStr(text);
     return s;
   };
@@ -142,6 +145,22 @@
     return makePillEl(t.text,t.style,extraCls);
   };
 
+  const applyBadge=(container,targetTitle,insertAfterEl)=>{
+    if(!container)return;
+    const existing=Array.from(container.children||[]).find(el=>el?.dataset?.vvTbadge==='1')||null;
+    if(!targetTitle||!targetTitle.text){
+      if(existing)existing.remove();
+      return;
+    }
+    const wantText=cleanStr(targetTitle.text);
+    const wantStyle=safeStyle(targetTitle.style);
+    if(existing&&existing.textContent===wantText&&existing.dataset.vvTstyle===wantStyle)return;
+    if(existing)existing.remove();
+    const pill=makePillEl(wantText,wantStyle);
+    if(insertAfterEl)insertAfterEl.after(pill);
+    else container.append(pill);
+  };
+
   const setPublicMap=(map)=>{
     if(!map||typeof map!=='object'||Array.isArray(map))return;
     publicMap=map;
@@ -153,11 +172,19 @@
   const getToken=()=>window.__vvAccount?.getToken?.()||'';
   const getMeta=()=>window.__vvAccount?.getMeta?.()||null;
 
+  const startPlazaObserve=()=>{
+    const mainEl=document.getElementById('main');
+    if(plazaObserver&&mainEl){
+      plazaObserver.observe(mainEl,{childList:true,subtree:true});
+    }
+  };
+
   const decoratePlaza=()=>{
     if(decoratingPlaza)return;
     const feed=document.getElementById('vv-plaza-feed');
     if(!feed||!lastPublicItems.length)return;
     decoratingPlaza=true;
+    if(plazaObserver)plazaObserver.disconnect();
     try{
       const articles=[...feed.querySelectorAll('article.item')];
       if(!articles.length)return;
@@ -166,11 +193,7 @@
         const post=lastPublicItems[i];
         if(!post)continue;
         const who=art.querySelector('.vv-plaza-who');
-        if(who){
-          who.querySelector('[data-vv-tbadge]')?.remove();
-          const b=makeBadge(post.authorId);
-          if(b)who.append(b);
-        }
+        if(who)applyBadge(who,getTitleObj(post.authorId),null);
         const cs=Array.isArray(post.comments)?post.comments.filter(Boolean):[];
         const cNodes=[...art.querySelectorAll('.vv-cmt')];
         for(let j=0;j<cNodes.length;j++){
@@ -178,12 +201,13 @@
           const main=cNodes[j].querySelector('.vv-cmt-main');
           const bTag=main?.querySelector('b');
           if(!c||!main||!bTag)continue;
-          main.querySelector('[data-vv-tbadge]')?.remove();
-          const cb=makeBadge(c.authorId);
-          if(cb)bTag.after(cb);
+          applyBadge(main,getTitleObj(c.authorId),bTag);
         }
       }
+    }catch(e){
     }finally{
+      if(plazaObserver)plazaObserver.takeRecords();
+      startPlazaObserve();
       decoratingPlaza=false;
     }
   };
@@ -202,45 +226,52 @@
     const method=String(init?.method||(typeof input!=='string'?input?.method:'')||'GET').toUpperCase();
     if(method==='GET'){
       const res=await origFetch(input,init);
-      try{
-        const d=await res.clone().json();
-        if(d?.ok&&d.scope==='public'){
-          if(d.titles&&typeof d.titles==='object'){
-            publicMap=d.titles;
-            savePubMap();
-            paint();
-          }
-          if(Array.isArray(d.items)){
-            lastPublicItems=d.items.filter(x=>x?.id&&x.private===false);
-            if(localPostIds.size||localCommentIds.size){
-              const patched=d.items.map(x=>{
-                if(!x||typeof x!=='object')return x;
-                let nx=x;
-                if(localPostIds.has(String(x.id))){
-                  nx={...nx};
-                  delete nx.authorId;
-                }
-                if(Array.isArray(x.comments)&&x.comments.some(c=>c&&localCommentIds.has(String(c.id)))){
-                  if(nx===x)nx={...nx};
-                  nx.comments=x.comments.map(c=>{
-                    if(c&&localCommentIds.has(String(c.id))){
-                      const nc={...c};
-                      delete nc.authorId;
-                      return nc;
-                    }
-                    return c;
-                  });
-                }
-                return nx;
-              });
-              const synth=JSON.stringify({...d,items:patched});
-              setTimeout(decoratePlaza,0);
-              return new Response(synth,{status:res.status,statusText:res.statusText,headers:{'Content-Type':'application/json; charset=utf-8'}});
+      if(res.ok){
+        try{
+          const d=await res.clone().json();
+          if(d?.ok&&d.scope==='public'){
+            if(d.titles&&typeof d.titles==='object'){
+              publicMap=d.titles;
+              savePubMap();
+              paint();
             }
-            setTimeout(decoratePlaza,0);
+            if(Array.isArray(d.items)){
+              lastPublicItems=d.items.filter(x=>x?.id&&x.private===false);
+              let needPatch=false;
+              if(localPostIds.size||localCommentIds.size){
+                const patched=d.items.map(x=>{
+                  if(!x||typeof x!=='object')return x;
+                  let nx=x;
+                  if(localPostIds.has(String(x.id))){
+                    nx={...nx};
+                    delete nx.authorId;
+                    needPatch=true;
+                  }
+                  if(Array.isArray(x.comments)&&x.comments.some(c=>c&&localCommentIds.has(String(c.id)))){
+                    if(nx===x)nx={...nx};
+                    nx.comments=x.comments.map(c=>{
+                      if(c&&localCommentIds.has(String(c.id))){
+                        const nc={...c};
+                        delete nc.authorId;
+                        needPatch=true;
+                        return nc;
+                      }
+                      return c;
+                    });
+                  }
+                  return nx;
+                });
+                if(needPatch){
+                  const synth=JSON.stringify({...d,items:patched});
+                  setTimeout(decoratePlaza,0);
+                  return new Response(synth,{status:res.status,statusText:res.statusText,headers:{'Content-Type':'application/json; charset=utf-8'}});
+                }
+              }
+              setTimeout(decoratePlaza,0);
+            }
           }
-        }
-      }catch{}
+        }catch{}
+      }
       return res;
     }
 
@@ -423,11 +454,8 @@
 
     const comp=document.getElementById('vv-companion');
     if(comp){
-      comp.querySelector('.vv-title-pill')?.remove();
-      const uid=getMeta()?.userId||'';
-      const b=makeBadge(uid);
       const bRow=comp.querySelector('.grow b');
-      if(b&&bRow)bRow.append(b);
+      if(bRow)applyBadge(bRow,getTitleObj(getMeta()?.userId||''),null);
     }
   };
 
@@ -640,11 +668,11 @@
     if(typeof tab!=='undefined'&&tab==='plaza')setTimeout(decoratePlaza,0);
   };
 
-  const mainEl=document.getElementById('main');
-  if(mainEl){
-    new MutationObserver(()=>{
-      if(document.getElementById('vv-plaza-feed'))decoratePlaza();
-    }).observe(mainEl,{childList:true,subtree:true});
+  if(typeof MutationObserver==='function'){
+    plazaObserver=new MutationObserver(()=>{
+      if(!decoratingPlaza&&document.getElementById('vv-plaza-feed'))decoratePlaza();
+    });
+    startPlazaObserve();
   }
 
   window.addEventListener('vv-account-changed',()=>{
