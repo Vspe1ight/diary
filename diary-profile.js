@@ -1,12 +1,12 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.8.0';
-  const PATCH_BUILD=280;
+  const PATCH_VERSION='2.9.0';
+  const PATCH_BUILD=290;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '新增「账号 Token」入口：支持填写自己的 MCP Token 切换 AI 资料卡，未绑定时不再默认显示主人资料',
-    '内置注册与资料编辑：可在网页直接注册新账号、一键复制 Token，并修改名字、头像、背景图和签名',
-    '新增空间标识核对提醒：绑定 Token 的空间与本机「私密空间口令」不一致时自动提示'
+    '新增「头衔与成就」系统：广场自动统计发帖、评论与获赞解锁趣味头衔，另有隐藏彩蛋等你发现',
+    '主账号专属「V我五十」液态银流光头衔：可在设置里随时改字、换光效，即时生效',
+    '新增主账号册封管理：可给广场成员发放、修改或收回定制头衔，资料卡与广场评论区同步展示'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -51,7 +51,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.8.0 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.0 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
@@ -208,6 +208,8 @@
       tag.className='tag';
       tag.textContent=meta.isOwner?'主账号':'已绑定';
       b.append(tag);
+      const tBadge=window.__vvTitles?.makeBadge?.(meta.userId);
+      if(tBadge)b.append(tBadge);
       const bio=document.createElement('div');
       bio.className='meta';
       bio.textContent=curP.bio||'点击管理账号与资料';
