@@ -631,26 +631,27 @@
     const isOwner=!!(myData?.isOwner??meta?.isOwner);
     const myName=getLocalName()||meta?.profile?.name||'我';
     const stats=myData?.stats||{posts:0,comments:0,likes:0};
-    const styles=Array.isArray(myData?.styles)&&myData.styles.length?myData.styles:STYLES;
+    const allStyles=Array.isArray(myData?.styles)&&myData.styles.length?myData.styles:STYLES;
+    const customStyles=allStyles.filter(s=>isOwner||!s.ownerOnly);
     const catalog=Array.isArray(myData?.catalog)&&myData.catalog.length?myData.catalog:CATALOG_FALLBACK.map(a=>({...a,unlocked:false}));
     const available=Array.isArray(myData?.available)?myData.available:(isOwner?[{id:'owner_default',text:'V我五十',style:'liquid-silver',source:'owner'}]:[]);
     const equippedId=myData?.equippedId||(isOwner?'owner_default':'none');
-    const ownerCustom=myData?.ownerCustom||ownerCustomCache||{text:'V我五十',style:'liquid-silver'};
+    const defaultCustom=isOwner?{text:'V我五十',style:'liquid-silver'}:{text:myData?.activeTitle?.text||'',style:'ice-aurora'};
+    const ownerCustom=myData?.ownerCustom||(isOwner?ownerCustomCache:null)||defaultCustom;
     const active=isOwner?getTitleObj('owner',myName):(myData?.activeTitle||null);
-    let editOwnerStyle=ownerCustom.style||'liquid-silver';
+    let editOwnerStyle=safeStyle(ownerCustom.style||defaultCustom.style);
+    if(!isOwner&&editOwnerStyle==='liquid-silver')editOwnerStyle='ice-aurora';
 
     const warnHtml=workerOutdated
       ?'<div class="hint" style="color:#d93025;text-align:center">提示：云端 Worker 还是旧版（未开启 /api/titles），先把新版 vv-diary-worker-v3.2.js 部署到 Cloudflare，保存、自动解锁和册封功能就会立即生效。</div>'
       :'';
 
-    const ownerHtml=isOwner
-      ?('<div class="vv-t-sec">我的专属头衔（实时编辑 · 秒生效）</div>'
-        +'<div class="group" style="padding:12px 14px">'
-        +'<label class="cell" style="padding:4px 0 10px">文字<input id="vv-ow-txt" maxlength="16" value="'+eHtml(ownerCustom.text||'V我五十')+'" placeholder="如：V我五十"></label>'
-        +'<div class="vv-t-styles" id="vv-ow-styles">'+styles.map(s=>'<button type="button" class="vv-t-stbtn '+(s.id===editOwnerStyle?'on':'')+'" data-owst="'+eHtml(s.id)+'">'+eHtml(s.label)+'</button>').join('')+'</div>'
-        +'<button class="primary" id="vv-ow-save" style="margin-bottom:0">保存我的头衔</button>'
-        +'</div>')
-      :'';
+    const ownerHtml='<div class="vv-t-sec">'+(isOwner?'我的专属头衔（实时编辑 · 秒生效）':'自定义头衔（实时编辑 · 秒生效）')+'</div>'
+      +'<div class="group" style="padding:12px 14px">'
+      +'<label class="cell" style="padding:4px 0 10px">文字<input id="vv-ow-txt" maxlength="16" value="'+eHtml(ownerCustom.text||'')+'" placeholder="输入头衔文字，最多 16 字"></label>'
+      +'<div class="vv-t-styles" id="vv-ow-styles">'+customStyles.map(s=>'<button type="button" class="vv-t-stbtn '+(s.id===editOwnerStyle?'on':'')+'" data-owst="'+eHtml(s.id)+'">'+eHtml(s.label)+'</button>').join('')+'</div>'
+      +'<button class="primary" id="vv-ow-save" style="margin-bottom:0">保存我的头衔</button>'
+      +'</div>';
 
     const availHtml='<div class="vv-t-sec">已获得头衔（点一下直接佩戴）</div><div class="group">'
       +available.map(t=>'<button type="button" class="vv-t-ach" style="width:100%" data-eqid="'+eHtml(t.id)+'">'
@@ -705,26 +706,27 @@
       +'<div class="vv-t-stat"><b>'+(stats.likes||0)+'</b><span>收到赞</span></div></div>'
       +ownerHtml+availHtml+manageHtml+catalogHtml);
 
-    if(isOwner){
-      const syncTopPrev=()=>{
-        const box=document.getElementById('vv-t-top-prev');
-        const val=cleanStr(document.getElementById('vv-ow-txt')?.value||'')||'V我五十';
-        if(box)box.replaceChildren(makePillEl(val,editOwnerStyle,'vv-title-pill-lg'));
+    const syncTopPrev=()=>{
+      const box=document.getElementById('vv-t-top-prev');
+      const val=cleanStr(document.getElementById('vv-ow-txt')?.value||'')||'头衔预览';
+      if(box)box.replaceChildren(makePillEl(val,editOwnerStyle,'vv-title-pill-lg'));
+    };
+    document.getElementById('vv-ow-txt')?.addEventListener('input',syncTopPrev);
+    document.querySelectorAll('[data-owst]').forEach(btn=>{
+      btn.onclick=()=>{
+        editOwnerStyle=btn.dataset.owst||defaultCustom.style;
+        document.querySelectorAll('[data-owst]').forEach(x=>x.classList.toggle('on',x.dataset.owst===editOwnerStyle));
+        syncTopPrev();
       };
-      document.getElementById('vv-ow-txt')?.addEventListener('input',syncTopPrev);
-      document.querySelectorAll('[data-owst]').forEach(btn=>{
-        btn.onclick=()=>{
-          editOwnerStyle=btn.dataset.owst||'liquid-silver';
-          document.querySelectorAll('[data-owst]').forEach(x=>x.classList.toggle('on',x.dataset.owst===editOwnerStyle));
-          syncTopPrev();
-        };
-      });
-      document.getElementById('vv-ow-save')?.addEventListener('click',async()=>{
-        const text=cleanStr(document.getElementById('vv-ow-txt')?.value||'');
-        if(!text)return toast('头衔文字不能为空');
-        const res=await postTitleAction({action:'set_owner_title',text,style:editOwnerStyle});
-        if(res){toast('已更新为「'+text+'」');openTitlesSheet(true)}
-      });
+    });
+    document.getElementById('vv-ow-save')?.addEventListener('click',async()=>{
+      const text=cleanStr(document.getElementById('vv-ow-txt')?.value||'');
+      if(!text)return toast('头衔文字不能为空');
+      const res=await postTitleAction({action:'set_owner_title',text,style:editOwnerStyle});
+      if(res){toast('已更新为「'+text+'」');openTitlesSheet(true)}
+    });
+
+    if(isOwner){
       document.querySelectorAll('[data-gruser]').forEach(btn=>{
         btn.onclick=()=>{
           const u=users.find(x=>x.id===btn.dataset.gruser);
