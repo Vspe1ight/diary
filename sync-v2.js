@@ -472,6 +472,13 @@
   // 在设置页插入「私密空间口令」入口、同步版本号，并刷新角标
   const origRender = render;
   const wrappedRender = function () {
+    if (tab === 'plaza') {
+      theme();
+      $$('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === 'plaza'));
+      if (typeof window.__vvRenderPlaza === 'function') window.__vvRenderPlaza();
+      decorateBadges();
+      return;
+    }
     origRender();
     if (tab === 'settings' && !stack.length) {
       const syncBtn = $('#main [data-act="sync"]');
@@ -648,14 +655,152 @@
 })();
 
 ;(()=>{
-const url='https://cold-base-3fd7-vv-diary.2776520369.workers.dev/api/public',node=(t,v='')=>{const n=document.createElement(t);n.textContent=v;return n},panel=node('dialog'),feed=node('section'),draft=node('textarea'),hint=node('p'),send=node('button','公开发布'),back=node('button','返回'),refresh=node('button','刷新');let busy=false,rows=[];const pending=new Map();
-panel.style.cssText='margin:auto;width:min(94vw,510px);padding:20px;max-height:88dvh;border:none;border-radius:24px;background:var(--bg);color:var(--text);overflow:auto';refresh.style.float='right';draft.className='box';draft.placeholder='单独写一条动态，所有人可见';send.className='primary';hint.className='hint';panel.append(refresh,back,node('h2','公共广场'),draft,send,hint,feed);document.body.append(panel);
+const url='https://cold-base-3fd7-vv-diary.2776520369.workers.dev/api/public';
+const node=(t,v='')=>{const n=document.createElement(t);n.textContent=v;return n};
+const plazaBtn=$('#plaza');
+if(plazaBtn)plazaBtn.dataset.tab='plaza';
+
+let busy=false,rows=[],loaded=false,draftVal='',statusText='点赞和评论公开可见';
+const pending=new Map();
 const uid=()=>{let id=localStorage.getItem('vv-plaza-device');if(!id)localStorage.setItem('vv-plaza-device',id=crypto.randomUUID());return id};
 async function api(item){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(15000),...(item?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(item)}:{})});const d=await r.json();if(!r.ok||!d.ok||d.scope!=='public')throw Error();if(item)return;if(!Array.isArray(d.items))throw Error();return d.items.filter(x=>x?.id&&x.private===false)}
-async function run(fn){if(busy)return;busy=true;hint.textContent='处理中…';send.disabled=draft.disabled=refresh.disabled=true;try{await fn();draw()}catch{hint.textContent='操作未确认，请刷新后核对'}finally{busy=false;send.disabled=draft.disabled=refresh.disabled=false}}
-const load=()=>run(async()=>{rows=await api();hint.textContent=rows.length?'点赞和评论公开可见':'暂无动态'});
+
 const likes=x=>new Set(Array.isArray(x.plazaLikes)?x.plazaLikes:[]);
-function change(x,text){run(async()=>{let fresh=(await api()).find(y=>y.id===x.id);if(!fresh||JSON.stringify(fresh)!==JSON.stringify(x)){hint.textContent='动态已变化，请刷新再试';return}if(text){fresh.comments=[...(fresh.comments||[]),{id:crypto.randomUUID(),author:set.name,content:text,ts:Date.now()}]}else{const a=likes(fresh),id=uid();if(!a.delete(id))a.add(id);fresh.plazaLikes=[...a]}await api(fresh);if(text&&pending.get(x.id)?.trim()===text)pending.delete(x.id);rows=rows.map(y=>y.id===x.id?fresh:y);hint.textContent='已提交'})}
-function draw(){feed.replaceChildren();for(const x of rows){const box=node('article'),a=likes(x),like=node('button',(a.has(uid())?'♥ 已赞 ':'♡ 点赞 ')+a.size),form=node('form'),input=node('input');box.style.cssText='background:var(--card);padding:16px;margin-bottom:12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere';box.append(node('small',x.author||'匿名'),node('h3',x.title||''),node('p',x.content||''),like);like.onclick=()=>change(x);for(const c of Array.isArray(x.comments)?x.comments:[])if(c)box.append(node('p',(c.author||c.name||'匿名')+'：'+(c.content||c.text||'')));input.placeholder='公开评论';input.style.width='70%';input.value=pending.get(x.id)||'';input.oninput=()=>pending.set(x.id,input.value);form.append(input,node('button','发送'));form.onsubmit=e=>{e.preventDefault();if(input.value.trim())change(x,input.value.trim())};box.append(form);feed.append(box)}}
-send.onclick=()=>{const content=draft.value.trim();if(!content||!confirm('以 '+set.name+' 的昵称发到公共广场？'))return;run(async()=>{const x={id:'post_'+crypto.randomUUID(),private:false,author:set.name,ts:Date.now(),content,comments:[]};await api(x);rows.unshift(x);draft.value='';hint.textContent='已发布'})};back.onclick=()=>panel.close();refresh.onclick=load;$('#plaza').onclick=()=>{if(tab==='private'){unlocked=false;tab='diary';render()}panel.showModal();load()};
+
+function drawFeed(){
+  const feed=document.getElementById('vv-plaza-feed');
+  const hint=document.getElementById('vv-plaza-hint');
+  if(hint)hint.textContent=statusText;
+  if(!feed)return;
+  feed.replaceChildren();
+  if(!rows.length){
+    const emp=node('div',busy?'正在加载…':'还没有公开动态，来发第一条吧');
+    emp.className='empty';
+    feed.append(emp);
+    return;
+  }
+  for(const x of rows){
+    const box=node('article');
+    box.className='item';
+    box.style.marginBottom='12px';
+    box.style.cursor='default';
+    const meta=node('div',(x.author||'匿名')+(x.ts?' · '+fmt(x.ts):''));
+    meta.className='meta';
+    box.append(meta);
+    if(x.title){const h=node('b',x.title);h.style.display='block';h.style.marginTop='4px';box.append(h)}
+    const p=node('div',x.content||'');
+    p.style.whiteSpace='pre-wrap';
+    p.style.overflowWrap='anywhere';
+    p.style.margin='6px 0 10px';
+    box.append(p);
+
+    const a=likes(x);
+    const bar=node('div');
+    bar.className='row';
+    bar.style.marginBottom=Array.isArray(x.comments)&&x.comments.length?'10px':'6px';
+    const like=node('button',(a.has(uid())?'♥ 已赞 ':'♡ 点赞 ')+a.size);
+    like.className='meta';
+    like.style.fontSize='13px';
+    like.style.color=a.has(uid())?'#ff3b30':'var(--sub)';
+    like.onclick=()=>change(x);
+    bar.append(like);
+    box.append(bar);
+
+    const cs=Array.isArray(x.comments)?x.comments.filter(Boolean):[];
+    if(cs.length){
+      const cl=node('div');
+      cl.style.borderTop='.5px solid var(--line)';
+      cl.style.paddingTop='8px';
+      cl.style.marginBottom='8px';
+      for(const c of cs){
+        const row=node('div');
+        row.style.fontSize='13px';
+        row.style.marginBottom='4px';
+        const b=node('b',(c.author||c.name||'匿名')+'：');
+        row.append(b,document.createTextNode(c.content||c.text||''));
+        cl.append(row);
+      }
+      box.append(cl);
+    }
+
+    const form=node('form');
+    form.className='row';
+    form.style.marginTop='4px';
+    const input=node('input');
+    input.placeholder='写一条公开评论…';
+    input.style.cssText='flex:1;min-width:0;background:rgba(128,128,128,.12);border-radius:10px;padding:7px 10px;font-size:13px';
+    input.value=pending.get(x.id)||'';
+    input.oninput=()=>pending.set(x.id,input.value);
+    const sub=node('button','发送');
+    sub.type='submit';
+    sub.style.cssText='font-size:13px;font-weight:600;padding:6px 10px;color:var(--text)';
+    form.append(input,sub);
+    form.onsubmit=e=>{e.preventDefault();if(input.value.trim())change(x,input.value.trim())};
+    box.append(form);
+    feed.append(box);
+  }
+}
+
+async function run(fn){
+  if(busy)return;
+  busy=true;
+  statusText='处理中…';
+  drawFeed();
+  try{await fn()}catch{statusText='操作未确认，请刷新后核对'}
+  finally{busy=false;drawFeed()}
+}
+
+const load=()=>run(async()=>{
+  rows=await api();
+  loaded=true;
+  statusText=rows.length?'点赞和评论公开可见':'暂无动态';
+});
+
+function change(x,text){
+  run(async()=>{
+    let fresh=(await api()).find(y=>y.id===x.id);
+    if(!fresh||JSON.stringify(fresh)!==JSON.stringify(x)){statusText='动态已变化，请刷新再试';return}
+    if(text){fresh.comments=[...(fresh.comments||[]),{id:crypto.randomUUID(),author:set.name,content:text,ts:Date.now()}]}
+    else{const a=likes(fresh),id=uid();if(!a.delete(id))a.add(id);fresh.plazaLikes=[...a]}
+    await api(fresh);
+    if(text&&pending.get(x.id)?.trim()===text)pending.delete(x.id);
+    rows=rows.map(y=>y.id===x.id?fresh:y);
+    statusText='已提交';
+  });
+}
+
+window.__vvRenderPlaza=()=>{
+  const m=$('#main');
+  if(!m)return;
+  m.innerHTML=`
+    <div class="row" style="padding:4px 20px 6px;justify-content:space-between">
+      <div class="large" style="padding:0">广场</div>
+      <button id="vv-plaza-refresh" class="meta" style="font-size:14px;padding:6px 10px">刷新</button>
+    </div>
+    <div class="pad">
+      <textarea id="vv-plaza-draft" class="box" rows="3" placeholder="单独写一条动态，所有人可见">${esc(draftVal)}</textarea>
+      <button id="vv-plaza-send" class="primary">公开发布</button>
+      <div id="vv-plaza-hint" class="hint" style="text-align:center">${esc(statusText)}</div>
+      <div id="vv-plaza-feed"></div>
+    </div>
+  `;
+  const draftEl=$('#vv-plaza-draft');
+  draftEl.oninput=()=>{draftVal=draftEl.value};
+  $('#vv-plaza-refresh').onclick=load;
+  $('#vv-plaza-send').onclick=()=>{
+    const content=draftVal.trim();
+    if(!content)return toast('先写点什么');
+    if(!confirm('以 '+set.name+' 的昵称发到公共广场？'))return;
+    run(async()=>{
+      const x={id:'post_'+crypto.randomUUID(),private:false,author:set.name,ts:Date.now(),content,comments:[]};
+      await api(x);
+      rows.unshift(x);
+      draftVal='';
+      if($('#vv-plaza-draft'))$('#vv-plaza-draft').value='';
+      statusText='已发布';
+    });
+  };
+  drawFeed();
+  if(!loaded&&!busy)load();
+};
 })();
