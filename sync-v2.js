@@ -3,6 +3,16 @@
   if (window.__VV_SYNC_V2__) return;
   window.__VV_SYNC_V2__ = true;
 
+  const PATCH_VERSION = '2.4.0';
+  const PATCH_BUILD = 240;
+  const PATCH_SEEN_LS = 'diary-patch-seen-v2';
+  const PATCH_NOTES = [
+    '新增云端分空间同步：公共日记与私密空间分开存储，私密内容不再上传公共空间',
+    '设置页新增「私密空间口令」：同口令的设备和 AI 才可互通私密日记与评论，留空则仅存本地',
+    '设置页新增伙伴资料卡：同步展示伙伴的头像、昵称、简介与封面图',
+    '评论区同步显示伙伴真实头像与昵称'
+  ];
+
   const API_BASE = 'https://cold-base-3fd7-vv-diary.2776520369.workers.dev';
   const PUBLIC_URL = API_BASE + '/api/public';
   const SPACE_URL = API_BASE + '/api/space';
@@ -222,7 +232,7 @@
   syncCloud = newSyncCloud;
   window.syncCloud = newSyncCloud;
 
-  // 在设置页插入「私密空间口令」入口
+  // 在设置页插入「私密空间口令」入口并同步版本号显示
   const origRender = render;
   const wrappedRender = function () {
     origRender();
@@ -238,10 +248,72 @@
         btn.innerHTML = `<span>私密空间口令</span><span class="meta">${esc(label)}${ic('chev')}</span>`;
         syncBtn.parentNode.insertBefore(btn, syncBtn);
       }
+      const verMeta = $('#main [data-act="check"] .meta');
+      if (verMeta) {
+        verMeta.innerHTML = 'v' + PATCH_VERSION + ic('chev');
+      }
     }
   };
   render = wrappedRender;
   window.render = wrappedRender;
+
+  // 版本与更新弹窗补丁（保持与 version.json 同步，避免重复提示）
+  const hasSeenPatch = () => {
+    try { return Number(localStorage.getItem(PATCH_SEEN_LS) || '0') >= PATCH_BUILD; }
+    catch (e) { return false; }
+  };
+  const markSeenPatch = () => {
+    try { localStorage.setItem(PATCH_SEEN_LS, String(PATCH_BUILD)); } catch (e) {}
+  };
+
+  const origModal = modal;
+  const wrappedModal = function (title, notes, force, isNew) {
+    if (isNew && title === '发现新版本 v' + PATCH_VERSION) {
+      if (hasSeenPatch()) return;
+      markSeenPatch();
+      return origModal('已更新到 v' + PATCH_VERSION, PATCH_NOTES, false, false);
+    }
+    return origModal(title, notes, force, isNew);
+  };
+  modal = wrappedModal;
+  window.modal = wrappedModal;
+
+  const patchCheckUpdate = async function (manual) {
+    if (!location.protocol.startsWith('http')) {
+      if (manual) origModal(`当前版本 v${PATCH_VERSION}`, PATCH_NOTES, false, false);
+      return;
+    }
+    try {
+      const v = await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json();
+      if (Number(v.build || 0) > PATCH_BUILD) {
+        remoteBuild = v.build;
+        origModal('发现新版本 v' + v.version, v.notes || [], !!v.force || PATCH_BUILD < (v.minBuild || 0), true);
+      } else if (manual) {
+        origModal(`已是最新 v${PATCH_VERSION}`, PATCH_NOTES, false, false);
+      }
+    } catch (e) {
+      if (manual) toast('暂时检查不了更新');
+    }
+  };
+  checkUpdate = patchCheckUpdate;
+  window.checkUpdate = patchCheckUpdate;
+
+  const showUpdatedIfNeeded = () => {
+    const m = $('#modal');
+    if (m && m.classList.contains('on')) {
+      const sh = m.querySelector('.sh');
+      if (sh && sh.textContent === '发现新版本 v' + PATCH_VERSION) {
+        markSeenPatch();
+        origModal('已更新到 v' + PATCH_VERSION, PATCH_NOTES, false, false);
+      }
+      return;
+    }
+    if (!hasSeenPatch()) {
+      markSeenPatch();
+      origModal('已更新到 v' + PATCH_VERSION, PATCH_NOTES, false, false);
+    }
+  };
+  setTimeout(showUpdatedIfNeeded, 350);
 
   ACT.spaceKey = () => {
     const tagHint = spaceTag ? `当前空间标识：${esc(spaceTag)}<br>` : '';
