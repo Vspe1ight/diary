@@ -177,7 +177,7 @@ html[data-glass="1"] #sheet{background:var(--chrome);-webkit-backdrop-filter:blu
   <div class="tab glass">
     <button data-tab="diary" class="on"><i data-i="book"></i>日记</button>
     <button data-tab="private"><i data-i="lock"></i>私密空间</button>
-    <button data-act="new"><i data-i="compose"></i>写</button>
+    <button id="plaza"><i data-i="grid"></i>广场</button>
     <button data-tab="settings"><i data-i="gear"></i>设置</button>
   </div>
 </section>
@@ -309,25 +309,7 @@ const toCloud=e=>({id:e.id,author:e.meta?.author||(e.id.startsWith('ai_')?'沈�
 const mergeComments=(localC=[],remoteC=[])=>{const out=localC.slice();let added=false;
   const has=c=>out.some(x=>(c.id&&x.id&&c.id===x.id)||(x.name===c.name&&x.text===c.text));
   for(const c of remoteC||[])if(!has(c)){out.push(c);added=true}return{list:out,added}};
-async function syncCloud(opt={}){if(syncing||!location.protocol.startsWith('http'))return;syncing=true;
-  try{const r=await fetch(CLOUD_URL,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw new Error('HTTP '+r.status);
-    const raw=await r.json(),remoteMap=new Map();
-    for(const it of (Array.isArray(raw)?raw:[])){if(!it||!it.id)continue;const fx=fromCloud(it);if(fx.id)remoteMap.set(fx.id,fx)}
-    if(opt.deletedId){remoteMap.delete(opt.deletedId);cloudDeleted.add(opt.deletedId)}
-    let changed=false;const localMap=new Map(entries.map(e=>[e.id,e]));
-    for(const [id,re] of remoteMap){if(cloudDeleted.has(id))continue;const le=localMap.get(id);
-      if(!le){entries.push(re);localMap.set(id,re);await saveEntry(re);changed=true}
-      else if(!opt.skipCommentMerge){const m=mergeComments(le.comments,re.comments);if(m.added){le.comments=m.list;await saveEntry(le);changed=true}}}
-    const out=entries.slice().sort((a,b)=>b.ts-a.ts).map(toCloud);
-    if(opt.push||changed||out.length!==remoteMap.size||opt.deletedId){
-      const pr=await fetch(CLOUD_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(out),signal:AbortSignal.timeout(20000)});
-      if(!pr.ok)throw new Error('HTTP '+pr.status)}
-    syncState='已同步 '+hm(new Date);
-    if(changed){render();if(stack.includes('detail')&&cur){const fresh=entries.find(x=>x.id===cur.id);if(fresh){cur=fresh;drawDetail()}}}
-    if(opt.manual)toast('云端已同步')}
-  catch(err){syncState='同步失败';if(opt.manual)toast('云端同步失败：'+err.message)}
-  finally{syncing=false;if(tab==='settings'&&!stack.length)render()}}
-
+async function syncCloud(){syncState="同步模块未加载"}
 /* 外观 */
 const mq=matchMedia('(prefers-color-scheme: dark)');
 const isDark=()=>set.appearance==='dark'||set.appearance==='auto'&&mq.matches;
@@ -1002,7 +984,7 @@ async function checkUpdate(manual){if(!location.protocol.startsWith('http')){if(
     if(v.build>BUILD){remoteBuild=v.build;modal('发现新版本 v'+v.version,v.notes||[],!!v.force||BUILD<(v.minBuild||0),true)}else if(manual)modal(`已是最新 v${APP_VERSION}`,NOTES,false,false)}
   catch(e){if(manual)toast('暂时检查不了更新')}}
 async function update(){if(stack.includes('edit')&&dirty)await ACT.save();
-  try{for(const k of await caches.keys())await caches.delete(k);await (await navigator.serviceWorker?.getRegistration())?.update()}catch(e){}
+  try{await (await navigator.serviceWorker?.getRegistration())?.update()}catch(e){}
   location.replace(location.pathname+'?v='+remoteBuild)}
 
 /* 按钮 */
@@ -1112,14 +1094,14 @@ document.addEventListener('click',ev=>{const t=ev.target.closest('button,.item,.
   const s=(ls._at||0)>(ds._at||0)?{...ds,...ls}:{...ls,...ds};
   for(const k in set)if(k in s)set[k]=typeof set[k]==='object'&&set[k]?{...set[k],...s[k]}:s[k];
   set._at=Math.max(ls._at||0,ds._at||0);
-  render();if(!db&&!localStorage)toast('当前环境无法保存数据，请换浏览器打开');
+  render();window.diaryLoaded=true;if(!db&&!localStorage)toast('当前环境无法保存数据，请换浏览器打开');
   if(location.protocol.startsWith('http')){navigator.serviceWorker?.register('sw.js').catch(()=>{});
     if(set.seen&&set.seen<BUILD)modal('已更新到 v'+APP_VERSION,NOTES,false,false);set.seen=BUILD;saveSet();checkUpdate();syncCloud()}
   setInterval(tick,20000);
   document.addEventListener('visibilitychange',()=>{if(document.hidden){writeLS()}else{tick();checkUpdate();syncCloud()}});
   addEventListener('pagehide',writeLS)})();
 </script>
-  <script src="sync-v2.js?v=1"></script>
+  <script src="sync-v2.js?v=260"></script>
   <script src="diary-profile.js?v=1"></script>
 </body>
 </html>

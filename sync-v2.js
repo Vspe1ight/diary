@@ -1,19 +1,12 @@
-/* 薇薇日记本 云端分空间同步与评论角标补丁 v2.5.0 */
+/* 薇薇日记本 云端分空间同步与评论角标补丁 v2.6.0 */
 (() => {
   if (window.__VV_SYNC_V2__) return;
   window.__VV_SYNC_V2__ = true;
 
-  const PATCH_VERSION = '2.5.0';
-  const PATCH_BUILD = 250;
+  const PATCH_VERSION = '2.6.0';
+  const PATCH_BUILD = 260;
   const PATCH_SEEN_LS = 'diary-patch-seen-v2';
-  const PATCH_NOTES = [
-    '新增评论提醒角标：底部「日记 / 私密空间」标签会显示未读新评论数量',
-    '卡片右上角显示红点数字角标，并提示是谁刚评论了这篇日记',
-    '列表顶部新增「新评论」提醒栏，显示评论者、对应日记与内容预览，点一下直达并自动标为已读',
-    '同步时收到新评论会弹出轻提示，也支持一键「全部已读」',
-    '优化更新弹窗文字行距，阅读更清爽'
-  ];
-
+  const PATCH_NOTES=["普通日记仅保存在本机，历史记录保留，已公开的内容不会自动撤回","广场单独发布，支持评论和按设备点赞","私密空间沿用原口令同步文字和评论"];
   const API_BASE = 'https://cold-base-3fd7-vv-diary.2776520369.workers.dev';
   const PUBLIC_URL = API_BASE + '/api/public';
   const SPACE_URL = API_BASE + '/api/space';
@@ -300,7 +293,7 @@
       headers,
       signal: AbortSignal.timeout(15000)
     });
-    const data = await r.json().catch(() => ({}));
+    const data=await r.json();if(!data.ok||!Array.isArray(data.items)||data.scope!=='private')throw Error('空间读取失败');
     if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
     return { items: parseRemoteItems(data), tag: String(data.spaceTag || '') };
   };
@@ -354,7 +347,7 @@
 
   const newSyncCloud = async (opt = {}) => {
     if (!location.protocol.startsWith('http')) return;
-    if (syncing) {
+    if(!window.diaryLoaded)return; if (syncing) {
       queuedOpt = {
         push: !!(queuedOpt?.push || opt.push),
         manual: !!(queuedOpt?.manual || opt.manual),
@@ -374,20 +367,11 @@
     try {
       if (opt.deletedId) cloudDeleted.add(opt.deletedId);
 
-      // 1) 公共空间
-      const pubRes = await fetchBucket(PUBLIC_URL);
-      const pubRemoteMap = new Map();
-      for (const it of pubRes.items) {
-        if (!it || !it.id) continue;
-        const fx = fromCloud({ ...it, private: false });
-        if (fx.id) pubRemoteMap.set(fx.id, fx);
-      }
-
       // 2) 独立私密空间（仅在填写口令后同步）
       let privRemoteMap = null;
       if (hasSpace) {
         const privRes = await fetchBucket(SPACE_URL, spaceHeaders);
-        if (privRes.tag && privRes.tag !== spaceTag) {
+        if(spaceHeaders['X-Space-Key']!==spaceKey)return;if(spaceTag&&spaceTag!==privRes.tag)throw Error('空间不匹配');if (privRes.tag && privRes.tag !== spaceTag) {
           await persistSpaceKey(spaceKey, privRes.tag);
         }
         privRemoteMap = new Map();
@@ -398,16 +382,13 @@
         }
       }
 
-      const pubHadDeleted = !!(opt.deletedId && pubRemoteMap.has(opt.deletedId));
       const privHadDeleted = !!(opt.deletedId && privRemoteMap && privRemoteMap.has(opt.deletedId));
-      if (pubHadDeleted) pubRemoteMap.delete(opt.deletedId);
       if (privHadDeleted) privRemoteMap.delete(opt.deletedId);
 
       const localMap = new Map(entries.map(e => [e.id, e]));
       const incoming = [];
       let changed = false;
 
-      if (await mergeRemoteIntoLocal(pubRemoteMap, false, opt, localMap, incoming)) changed = true;
       if (privRemoteMap && await mergeRemoteIntoLocal(privRemoteMap, true, opt, localMap, incoming)) changed = true;
 
       // 首次建立基线时，不把历史旧评论误判为未读
@@ -427,18 +408,6 @@
       }
 
       // 3) 按空间分开推送，私密日记绝不上传公共桶
-      const pubOut = entries
-        .filter(e => !e.private)
-        .sort((a, b) => b.ts - a.ts)
-        .map(e => ({ ...toCloud(e), private: false }));
-
-      const pubHasDiff = pubOut.length !== pubRemoteMap.size || pubOut.some(x => !pubRemoteMap.has(x.id));
-      const safePub = pubOut.length > 0 || pubRemoteMap.size === 0 || pubHadDeleted || opt.push;
-      const needPubPush = safePub && !!(pubHadDeleted || opt.push || (opt.skipCommentMerge && (!cur || !cur.private)) || pubHasDiff);
-      if (needPubPush) {
-        await pushBucket(PUBLIC_URL, pubOut);
-      }
-
       if (hasSpace && privRemoteMap) {
         const privOut = entries
           .filter(e => !!e.private)
@@ -455,7 +424,7 @@
 
       syncState = hasSpace
         ? '已同步 ' + hm(new Date)
-        : '公共已同步 ' + hm(new Date);
+        : '仅本地';
 
       if (changed) {
         render();
@@ -481,7 +450,7 @@
           : `${names[0]} 等 ${names.length} 人有新评论`;
         toast(msg);
       } else if (opt.manual) {
-        toast(hasSpace ? '公共与私密空间已同步' : '公共空间已同步（私密未设口令，仅存本地）');
+        toast(hasSpace ? '私密空间已同步' : '未设口令，仅本地');
       }
     } catch (err) {
       syncState = '同步失败';
@@ -648,7 +617,7 @@
   ACT.spaceKeySave = async () => {
     const val = String($('#skIn')?.value || '').trim();
     if (val && val.length < 4) return toast('口令至少需要 4 位');
-    await persistSpaceKey(val, val ? spaceTag : '');
+    if(syncing)return toast('同步中，请稍后');if(val!==spaceKey&&entries.some(e=>e.private)&&val&&!confirm('本机所有私密日记将同步至该口令对应的空间，确认共享？'))return;await persistSpaceKey(val,val===spaceKey?spaceTag:'');
     closeSheet();
     render();
     toast(val ? '口令已保存，正在同步…' : '已改为私密仅本地');
@@ -656,7 +625,7 @@
   };
 
   ACT.spaceKeyClear = async () => {
-    await persistSpaceKey('', '');
+    if(syncing)return toast('同步中，请稍后');await persistSpaceKey('', '');
     closeSheet();
     render();
     toast('已清除口令，私密日记仅保存在本机');
@@ -676,4 +645,17 @@
     };
     setTimeout(kick, 500);
   });
+})();
+
+;(()=>{
+const url='https://cold-base-3fd7-vv-diary.2776520369.workers.dev/api/public',node=(t,v='')=>{const n=document.createElement(t);n.textContent=v;return n},panel=node('dialog'),feed=node('section'),draft=node('textarea'),hint=node('p'),send=node('button','公开发布'),back=node('button','返回'),refresh=node('button','刷新');let busy=false,rows=[];const pending=new Map();
+panel.style.cssText='margin:auto;width:min(94vw,510px);padding:20px;max-height:88dvh;border:none;border-radius:24px;background:var(--bg);color:var(--text);overflow:auto';refresh.style.float='right';draft.className='box';draft.placeholder='单独写一条动态，所有人可见';send.className='primary';hint.className='hint';panel.append(refresh,back,node('h2','公共广场'),draft,send,hint,feed);document.body.append(panel);
+const uid=()=>{let id=localStorage.getItem('vv-plaza-device');if(!id)localStorage.setItem('vv-plaza-device',id=crypto.randomUUID());return id};
+async function api(item){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(15000),...(item?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(item)}:{})});const d=await r.json();if(!r.ok||!d.ok||d.scope!=='public')throw Error();if(item)return;if(!Array.isArray(d.items))throw Error();return d.items.filter(x=>x?.id&&x.private===false)}
+async function run(fn){if(busy)return;busy=true;hint.textContent='处理中…';send.disabled=draft.disabled=refresh.disabled=true;try{await fn();draw()}catch{hint.textContent='操作未确认，请刷新后核对'}finally{busy=false;send.disabled=draft.disabled=refresh.disabled=false}}
+const load=()=>run(async()=>{rows=await api();hint.textContent=rows.length?'点赞和评论公开可见':'暂无动态'});
+const likes=x=>new Set(Array.isArray(x.plazaLikes)?x.plazaLikes:[]);
+function change(x,text){run(async()=>{let fresh=(await api()).find(y=>y.id===x.id);if(!fresh||JSON.stringify(fresh)!==JSON.stringify(x)){hint.textContent='动态已变化，请刷新再试';return}if(text){fresh.comments=[...(fresh.comments||[]),{id:crypto.randomUUID(),author:set.name,content:text,ts:Date.now()}]}else{const a=likes(fresh),id=uid();if(!a.delete(id))a.add(id);fresh.plazaLikes=[...a]}await api(fresh);if(text&&pending.get(x.id)?.trim()===text)pending.delete(x.id);rows=rows.map(y=>y.id===x.id?fresh:y);hint.textContent='已提交'})}
+function draw(){feed.replaceChildren();for(const x of rows){const box=node('article'),a=likes(x),like=node('button',(a.has(uid())?'♥ 已赞 ':'♡ 点赞 ')+a.size),form=node('form'),input=node('input');box.style.cssText='background:var(--card);padding:16px;margin-bottom:12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere';box.append(node('small',x.author||'匿名'),node('h3',x.title||''),node('p',x.content||''),like);like.onclick=()=>change(x);for(const c of Array.isArray(x.comments)?x.comments:[])if(c)box.append(node('p',(c.author||c.name||'匿名')+'：'+(c.content||c.text||'')));input.placeholder='公开评论';input.style.width='70%';input.value=pending.get(x.id)||'';input.oninput=()=>pending.set(x.id,input.value);form.append(input,node('button','发送'));form.onsubmit=e=>{e.preventDefault();if(input.value.trim())change(x,input.value.trim())};box.append(form);feed.append(box)}}
+send.onclick=()=>{const content=draft.value.trim();if(!content||!confirm('以 '+set.name+' 的昵称发到公共广场？'))return;run(async()=>{const x={id:'post_'+crypto.randomUUID(),private:false,author:set.name,ts:Date.now(),content,comments:[]};await api(x);rows.unshift(x);draft.value='';hint.textContent='已发布'})};back.onclick=()=>panel.close();refresh.onclick=load;$('#plaza').onclick=()=>{if(tab==='private'){unlocked=false;tab='diary';render()}panel.showModal();load()};
 })();
