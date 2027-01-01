@@ -40,7 +40,7 @@ button{cursor:pointer;transition:transform .15s,opacity .15s}button:active{trans
 svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
 .glass{background:var(--chrome);border:.5px solid var(--edge);box-shadow:0 6px 24px rgba(0,0,0,.09),inset 0 1px 0 var(--edge);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
 .page{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg);transform:translateX(100%);visibility:hidden;transition:transform .42s cubic-bezier(.32,.72,0,1),visibility .42s}
-.page.on{transform:none;visibility:visible}#home{transform:none;visibility:visible}#home.under{transform:translateX(-28%)}
+.page.on{transform:none;visibility:visible}#home{transform:none;visibility:visible;transition:transform .42s cubic-bezier(.32,.72,0,1),opacity .28s}#home.under{transform:translateX(-28%);opacity:0;pointer-events:none}
 .nav{display:flex;align-items:center;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 10px) 14px 8px;min-height:62px;gap:8px}
 .nav b{font-size:16px}
 .round{width:44px;height:44px;border-radius:22px;display:flex;align-items:center;justify-content:center}
@@ -215,13 +215,10 @@ html[data-glass="1"] #sheet{background:var(--chrome);-webkit-backdrop-filter:blu
 <input type="file" id="fBg" accept="image/*" hidden><input type="file" id="fCover" accept="image/*" hidden>
 </div>
 <script>
-const APP_VERSION='2.3.0', BUILD=230;
+const APP_VERSION='2.9.4', BUILD=294;
 const CLOUD_URL='https://cold-base-3fd7-vv-diary.2776520369.workers.dev/api/diaries', SET_KEY='diary-set-v1';
 const NOTES=[
-  '新增自定义背景图：支持上传图片，自由切换「铺满 / 适应 / 原始尺寸」',
-  '推特版式重做：还原圆形头像、灰字 @账号、全宽正文、时间戳与底部四键互动栏',
-  '朋友圈版式重做：还原顶部封面图、白字签名、圆角方形头像、左日期右灰底内容栏',
-  '支持在设置或写日记点击封面更换朋友圈封面，我的资料中可设置个性签名'
+  '修复设置自定义背景图后，进入写日记或详情页时底层主页与按钮透出的问题'
 ];
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)], app=$('#app');
 const P={compose:'M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4z',
