@@ -223,8 +223,9 @@
     const aiAv=safeImgSrc(meta?.profile?.avatar||'');
     const myName=getLocalName();
     const myAv=getLocalAvatar();
+    const isOwnerCtx=!!(myData?.isOwner??meta?.isOwner);
     if(aiAv&&n&&n===aiName)return aiAv;
-    if(myAv&&n&&(n===myName||n==='VV'||(authorId==='owner'&&n!==aiName)))return myAv;
+    if(myAv&&n&&(n===myName||(isOwnerCtx&&(n==='VV'||(authorId==='owner'&&n!==aiName)))))return myAv;
     return '';
   };
 
