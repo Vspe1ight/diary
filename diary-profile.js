@@ -1,12 +1,12 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.9.6';
-  const PATCH_BUILD=296;
+  const PATCH_VERSION='2.9.7';
+  const PATCH_BUILD=297;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '修复非主账号更换头像后，广场上主账号历史帖子与评论头像被错误替换的问题',
-    '修复部分大图/黑色背景图预览正常但应用后变白不显示的问题（改用独立背景层与 Blob URL 渲染，避开 CSS 变量 2MB 长度限制）',
-    '优化背景图片上传压缩阈值并保留 GIF 动图效果'
+    '修复 iOS Safari/WebView 打开新版后因大图解码导致崩溃报错（重复出现问题）的 Bug',
+    '升级缓存号并清理旧版缓存，修复一直重复弹出更新提示的问题',
+    '优化背景图片上传压缩（保留 GIF 动图）并避免大体积 base64 卡顿'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -47,29 +47,13 @@
   };
   injectBgFixStyle();
 
-  /* 独立背景层 + Blob URL 渲染，避开 Chromium/HarmonyOS CSS 变量 2MB 长度限制 */
-  let bgObjUrl='', bgObjSrc='';
-  const getBgDisplayUrl=(src)=>{
-    if(!src||typeof safeSrc!=='function'||!safeSrc(src,'image/')){
-      if(bgObjUrl){try{URL.revokeObjectURL(bgObjUrl)}catch{}bgObjUrl='';bgObjSrc=''}
-      return '';
-    }
-    if(src===bgObjSrc&&bgObjUrl)return bgObjUrl;
-    if(bgObjUrl){try{URL.revokeObjectURL(bgObjUrl)}catch{}bgObjUrl='';bgObjSrc=''}
-    try{
-      const i=src.indexOf(',');
-      if(i>0&&src.slice(0,i).includes(';base64')){
-        const mime=(src.slice(5,i).split(';')[0])||'image/jpeg';
-        const bin=atob(src.slice(i+1));
-        const arr=new Uint8Array(bin.length);
-        for(let k=0;k<bin.length;k++)arr[k]=bin.charCodeAt(k);
-        bgObjUrl=URL.createObjectURL(new Blob([arr],{type:mime}));
-        bgObjSrc=src;
-        return bgObjUrl;
-      }
-    }catch{}
-    return src;
+  /* 轻量校验与独立 <img> 背景层：避免大体积 base64 正则/atob 同步解码触发 iOS WebKit 崩溃 */
+  const fastSafeBg=s=>{
+    if(typeof s!=='string'||s.length<22||!s.startsWith('data:image/'))return false;
+    return !/["'<>()\\]/.test(s.slice(0,128));
   };
+  const bgSigOf=s=>s.length+':'+s.slice(0,64)+':'+s.slice(-32);
+  let lastBgSig='';
 
   const patchedTheme=()=>{
     const h=document.documentElement;
@@ -77,7 +61,7 @@
     h.dataset.mode=dark?'dark':'light';
     h.dataset.glass=(typeof set!=='undefined'&&set?.glass)?'1':'0';
     const rawBg=(typeof bgImg!=='undefined'?bgImg:'');
-    const hasBg=!!(rawBg&&typeof safeSrc==='function'&&safeSrc(rawBg,'image/'));
+    const hasBg=fastSafeBg(rawBg);
     h.dataset.hasBg=hasBg?'1':'0';
     const appEl=typeof app!=='undefined'?app:document.getElementById('app');
     if(appEl){
@@ -85,19 +69,26 @@
       appEl.style.removeProperty('--user-bg-size');
       let el=document.getElementById('bgLayer');
       if(hasBg){
-        const url=getBgDisplayUrl(rawBg);
+        const sig=bgSigOf(rawBg);
         if(!el){
           el=document.createElement('img');
           el.id='bgLayer';
           el.alt='';
+          el.decoding='async';
+          el.onerror=()=>{el.style.display='none'};
           appEl.prepend(el);
+          lastBgSig='';
         }
-        if(el.getAttribute('src')!==url)el.src=url;
+        if(sig!==lastBgSig){
+          lastBgSig=sig;
+          el.style.display='block';
+          el.src=rawBg;
+        }
         const m=(typeof set!=='undefined'&&set?.bgMode)?set.bgMode:'cover';
         el.style.objectFit=m==='auto'?'none':m==='contain'?'contain':'cover';
         el.style.objectPosition='center';
       }else{
-        getBgDisplayUrl('');
+        lastBgSig='';
         if(el)el.remove();
       }
     }
@@ -107,17 +98,20 @@
 
   const patchedBgSheet=()=>{
     const rawBg=(typeof bgImg!=='undefined'?bgImg:'');
-    const has=!!(rawBg&&typeof safeSrc==='function'&&safeSrc(rawBg,'image/'));
+    const has=fastSafeBg(rawBg);
     const mode=(typeof set!=='undefined'&&typeof BG_MODE!=='undefined'&&BG_MODE[set.bgMode])?set.bgMode:'cover';
     const fit=mode==='auto'?'none':mode==='contain'?'contain':'cover';
-    const prevUrl=has?getBgDisplayUrl(rawBg):'';
-    const prevHtml=has?`<img src="${prevUrl}" alt="" style="width:100%;height:100%;object-fit:${fit};object-position:center;display:block">`:'尚未设置背景图片';
+    const prevHtml=has?`<img id="vv-bg-prev-img" alt="" decoding="async" style="width:100%;height:100%;object-fit:${fit};object-position:center;display:block">`:'尚未设置背景图片';
     sheet(`<div class="sh">背景图片</div>
       <div class="bgprev">${prevHtml}</div>
       <div class="seg">${[['cover','铺满'],['contain','适应'],['auto','原始尺寸']].map(([k,v])=>`<button data-bgmode="${k}" class="${mode===k?'on':''}">${v}</button>`).join('')}</div>
       <div class="hint" style="text-align:center">铺满会填满整个画面；适应完整显示整张图；原始尺寸按图片原本大小居中显示</div>
       <button class="primary" data-act="pickBg">${has?'更换背景图片':'上传背景图片'}</button>
       ${has?'<div class="group"><button class="cell" style="color:#ff3b30;justify-content:center" data-act="clearBg">恢复默认背景</button></div>':''}`);
+    if(has){
+      const img=document.getElementById('vv-bg-prev-img');
+      if(img){img.onerror=()=>{img.style.display='none'};img.src=rawBg}
+    }
   };
 
   try{theme=patchedTheme}catch{}
@@ -133,8 +127,8 @@
       const f=e.target.files[0];e.target.value='';if(!f)return;
       try{
         const isGif=f.type==='image/gif';
-        const src=(isGif&&f.size<=5*1024*1024)?await readURL(f):(f.size<=1.5*1024*1024?await readURL(f):await shrink(f,2000));
-        if(!safeSrc(src,'image/'))return toast('不支持的图片格式');
+        const src=(isGif&&f.size<=5*1024*1024)?await readURL(f):(f.size<=800*1024?await readURL(f):await shrink(f,1600));
+        if(!fastSafeBg(src))return toast('不支持的图片格式');
         await saveBg(src);
         patchedTheme();
         render();
@@ -243,7 +237,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.9.6 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.7 版本检查与更新弹窗（更新时顺带清空旧缓存） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
@@ -273,8 +267,23 @@
       if(manual)toast('暂时检查不了更新');
     }
   };
+  const patchUpdate=async function(){
+    try{if(typeof stack!=='undefined'&&stack.includes('edit')&&typeof dirty!=='undefined'&&dirty&&typeof ACT!=='undefined'&&ACT.save)await ACT.save()}catch{}
+    try{
+      if(typeof caches!=='undefined'&&caches.keys){
+        const ks=await caches.keys();
+        await Promise.all(ks.map(k=>caches.delete(k)));
+      }
+    }catch{}
+    try{await (await navigator.serviceWorker?.getRegistration())?.update()}catch{}
+    const rb=(typeof remoteBuild!=='undefined'&&remoteBuild)?remoteBuild:Date.now();
+    location.replace(location.pathname+'?v='+rb);
+  };
   try{checkUpdate=patchCheckUpdate}catch{}
   window.checkUpdate=patchCheckUpdate;
+  try{update=patchUpdate}catch{}
+  window.update=patchUpdate;
+  if(typeof ACT==='object'&&ACT){ACT.update=patchUpdate}
 
   const persistToken=async(val)=>{
     token=cleanToken(val);
