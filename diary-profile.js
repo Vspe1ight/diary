@@ -13,6 +13,7 @@
   const META_LS='diary-user-meta-v1';
   const API_ORIGIN=(()=>{try{return new URL(CLOUD_URL).origin}catch{return 'https://cold-base-3fd7-vv-diary.2776520369.workers.dev'}})();
   const INVIS_RE=/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  const UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   const cleanStr=s=>String(s??'').replace(INVIS_RE,'').trim();
   const cleanToken=raw=>{
@@ -32,14 +33,86 @@
   };
   const eHtml=s=>typeof esc==='function'?esc(s):String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const chev=()=>typeof ic==='function'?ic('chev'):'';
+
+  const injectAiStyle=()=>{
+    if(document.getElementById('vv-ai-tag-style'))return;
+    const st=document.createElement('style');
+    st.id='vv-ai-tag-style';
+    st.textContent=[
+      '.vv-ai-tag{display:inline-flex;align-items:center;justify-content:center;padding:0 5px;height:15px;border-radius:5px;background:rgba(120,120,128,.16);color:var(--sub);font-size:9.5px;font-weight:700;letter-spacing:.4px;line-height:1;vertical-align:middle;margin-left:5px;flex:none;border:.5px solid rgba(120,120,128,.28);box-sizing:border-box}',
+      'html[data-mode=dark] .vv-ai-tag{background:rgba(142,142,147,.26);color:#d1d1d6;border-color:rgba(142,142,147,.38)}',
+      '.vv-plaza-who .vv-ai-tag{margin-left:0}',
+      '.vv-cmt-main .vv-ai-tag{margin-left:4px;margin-right:1px;height:14px;font-size:9px;padding:0 4px}',
+      '.item .meta .vv-ai-tag{height:14px;font-size:9px;padding:0 4px;margin-left:5px;vertical-align:middle}'
+    ].join('\n');
+    document.head.appendChild(st);
+  };
+  injectAiStyle();
+
+  const hasExplicitAiFlag=obj=>!!(
+    obj&&(
+      obj.isAi===true||obj.isAI===true||
+      obj.role==='ai'||obj.authorRole==='ai'||
+      obj.authorType==='ai'||obj.source==='mcp'
+    )
+  );
+  const hasExplicitHumanFlag=obj=>!!(
+    obj&&(
+      obj.isAi===false||obj.isAI===false||
+      obj.role==='human'||obj.authorRole==='human'||
+      obj.authorType==='human'
+    )
+  );
+  const getCtxNames=()=>({
+    myName:cleanStr(typeof set!=='undefined'&&set?.name?set.name:''),
+    aiName:cleanStr(window.__vvProfileData?.name||'沈语难')
+  });
+  const isAiPost=x=>{
+    if(!x||typeof x!=='object')return false;
+    if(hasExplicitAiFlag(x))return true;
+    if(hasExplicitHumanFlag(x))return false;
+    const id=String(x.id||'');
+    if(id.startsWith('ai_'))return true;
+    if(id.startsWith('post_')||id.startsWith('e'))return false;
+    const {myName,aiName}=getCtxNames();
+    const author=cleanStr(x.author||x.meta?.author||'');
+    if(author&&author!==myName&&author===aiName)return true;
+    if(x.createdAt&&!x.tpl&&!x.html&&author&&author!==myName)return true;
+    return false;
+  };
+  const isAiComment=c=>{
+    if(!c||typeof c!=='object'||c.me)return false;
+    if(hasExplicitAiFlag(c))return true;
+    if(hasExplicitHumanFlag(c))return false;
+    const id=String(c.id||'');
+    if(id.startsWith('c_'))return true;
+    if(UUID_RE.test(id))return false;
+    if(c.pid)return true;
+    const {myName,aiName}=getCtxNames();
+    const author=cleanStr(c.author||c.name||'');
+    if(author&&author!==myName&&author===aiName)return true;
+    if(c.createdAt&&author&&author!==myName)return true;
+    return false;
+  };
+  const isAiEntry=e=>{
+    if(!e||typeof e!=='object')return false;
+    if(hasExplicitAiFlag(e)||hasExplicitAiFlag(e.meta))return true;
+    if(hasExplicitHumanFlag(e)||hasExplicitHumanFlag(e.meta))return false;
+    const id=String(e.id||'');
+    if(id.startsWith('ai_'))return true;
+    const {myName,aiName}=getCtxNames();
+    const author=cleanStr(e.meta?.author||e.author||'');
+    if(author&&author!==myName&&author===aiName)return true;
+    return false;
+  };
   const makeAiBadge=()=>{
-    if(window.__vvIsAi?.makeBadge)return window.__vvIsAi.makeBadge();
     const s=document.createElement('span');
     s.className='vv-ai-tag';
     s.dataset.vvAitag='1';
     s.textContent='AI';
     return s;
   };
+  window.__vvIsAi={isAiPost,isAiComment,isAiEntry,makeBadge:makeAiBadge};
 
   let token='';
   let meta=null;
@@ -193,7 +266,7 @@
       const c=typeof cur!=='undefined'?cur?.comments?.[n]:null;
       if(!c)return;
       const bEl=el.querySelector('b');
-      const isAi=window.__vvIsAi?.isAiComment?window.__vvIsAi.isAiComment(c):!c.me;
+      const isAi=isAiComment(c);
       const oldTag=el.querySelector('.grow > .tag, .grow > [data-vv-aitag="1"]');
       if(isAi){
         if(!oldTag&&bEl)bEl.after(makeAiBadge());
