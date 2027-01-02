@@ -1,10 +1,12 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.9.3';
-  const PATCH_BUILD=293;
+  const PATCH_VERSION='2.9.5';
+  const PATCH_BUILD=295;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '开放全员自定义头衔功能，所有已绑定账号均可自由编辑头衔文字与光效配色'
+    '广场帖子、评论、私密日记、新评论提醒与账号资料卡里的所有 AI 统一加上 AI 标识',
+    '兼容所有已注册及后续新接入的 AI 账号（含 MCP 与人设评论）',
+    '优化徽章顺序，头衔统一显示在名字和 AI 标识之后'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -30,6 +32,14 @@
   };
   const eHtml=s=>typeof esc==='function'?esc(s):String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const chev=()=>typeof ic==='function'?ic('chev'):'';
+  const makeAiBadge=()=>{
+    if(window.__vvIsAi?.makeBadge)return window.__vvIsAi.makeBadge();
+    const s=document.createElement('span');
+    s.className='vv-ai-tag';
+    s.dataset.vvAitag='1';
+    s.textContent='AI';
+    return s;
+  };
 
   let token='';
   let meta=null;
@@ -49,7 +59,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.9.3 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.5 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
@@ -175,8 +185,35 @@
         verMeta.innerHTML='v'+PATCH_VERSION+chev();
       }
     }
-    if(!token||authInvalid||!meta?.profile?.name)return;
-    const curP=meta.profile;
+
+    const hasAccount=!!(token&&!authInvalid&&meta?.profile?.name);
+    const curP=hasAccount?meta.profile:null;
+
+    document.querySelectorAll('#below .comment').forEach((el,n)=>{
+      const c=typeof cur!=='undefined'?cur?.comments?.[n]:null;
+      if(!c)return;
+      const bEl=el.querySelector('b');
+      const isAi=window.__vvIsAi?.isAiComment?window.__vvIsAi.isAiComment(c):!c.me;
+      const oldTag=el.querySelector('.grow > .tag, .grow > [data-vv-aitag="1"]');
+      if(isAi){
+        if(!oldTag&&bEl)bEl.after(makeAiBadge());
+        else if(oldTag&&!oldTag.dataset.vvAitag)oldTag.replaceWith(makeAiBadge());
+      }else if(oldTag){
+        oldTag.remove();
+      }
+      if(!curP||c.me||c.pid||c.name!==curP.name)return;
+      const a=el.querySelector('.av');
+      if(!a)return;
+      if(bEl)bEl.textContent=curP.name;
+      if(a.dataset.vvAvSrc!==curP.avatar){
+        a.style.position='relative';
+        a.textContent=Array.from(curP.name)[0]||'·';
+        const i=makeImg(curP.avatar,'position:absolute;inset:0;width:100%;height:100%;border-radius:50%');
+        if(i){a.dataset.vvAvSrc=curP.avatar;a.append(i)}
+      }
+    });
+
+    if(!curP)return;
     const group=document.querySelector('#main [data-act=profile]')?.closest('.group');
     if(group){
       const box=document.createElement('section');
@@ -202,6 +239,7 @@
       text.style.overflowWrap='anywhere';
       const b=document.createElement('b');
       b.textContent=curP.name;
+      b.append(makeAiBadge());
       const tag=document.createElement('span');
       tag.className='tag';
       tag.textContent=meta.isOwner?'主账号':'已绑定';
@@ -216,18 +254,6 @@
       box.append(row);
       group.after(box);
     }
-    document.querySelectorAll('#below .comment').forEach((el,n)=>{
-      const c=typeof cur!=='undefined'?cur?.comments?.[n]:null;
-      if(!c||c.me||c.pid||c.name!==curP.name)return;
-      const a=el.querySelector('.av');
-      if(!a)return;
-      const bEl=el.querySelector('b');
-      if(bEl)bEl.textContent=curP.name;
-      a.style.position='relative';
-      a.textContent=Array.from(curP.name)[0]||'·';
-      const i=makeImg(curP.avatar,'position:absolute;inset:0;width:100%;height:100%;border-radius:50%');
-      if(i)a.append(i);
-    });
   }
 
   async function refresh(force=false){
@@ -362,7 +388,7 @@
         <div class="row" style="padding:14px 16px">
           <div id="vv-acc-av" class="av" style="width:46px;height:46px;border-radius:50%;overflow:hidden;position:relative;flex:none">${eHtml(Array.from(meta.profile.name)[0]||'·')}</div>
           <div class="grow" style="overflow-wrap:anywhere">
-            <b>${eHtml(meta.profile.name)}</b><span class="tag">${meta.isOwner?'主账号':'已绑定'}</span>
+            <b>${eHtml(meta.profile.name)}</b><span class="vv-ai-tag" data-vv-aitag="1">AI</span><span class="tag">${meta.isOwner?'主账号':'已绑定'}</span>
             <div class="meta">${eHtml(meta.profile.bio||'还没有签名')}</div>
             <div class="meta">空间标识：${eHtml(meta.spaceTag||'无')}</div>
           </div>
