@@ -55,6 +55,12 @@
     if(raw.startsWith('data:image/'))return raw;
     return safeHttps(raw);
   };
+  const aiHelper=()=>window.__vvIsAi||{
+    isAiPost:x=>!!(x&&String(x.id||'').startsWith('ai_')),
+    isAiComment:c=>!!(c&&!c.me&&(String(c.id||'').startsWith('c_')||c.pid)),
+    isAiEntry:e=>!!(e&&String(e.id||'').startsWith('ai_')),
+    makeBadge:()=>{const s=document.createElement('span');s.className='vv-ai-tag';s.dataset.vvAitag='1';s.textContent='AI';return s}
+  };
 
   let publicMap={};
   let lastPublicItems=[];
@@ -272,6 +278,38 @@
     decoratePlaza();
   };
 
+  const decorateListAndNotify=()=>{
+    const ai=aiHelper();
+    const listEntries=typeof entries!=='undefined'&&Array.isArray(entries)?entries:[];
+    const notifyRows=document.querySelectorAll('#vv-notify-box .vv-notify-row[data-vv-open]');
+    for(const row of notifyRows){
+      const entry=listEntries.find(x=>x.id===row.dataset.vvOpen);
+      const b=row.querySelector('.vv-notify-title b');
+      if(!entry||!b)continue;
+      const who=cleanStr(b.textContent||'');
+      const matching=(entry.comments||[]).filter(c=>c&&!c.me&&cleanStr(c.name||c.author||'')===who);
+      const target=matching.length?matching.reduce((a,x)=>((x.ts||0)>=(a.ts||0)?x:a),matching[0]):null;
+      const aiTag=row.querySelector('.vv-notify-title [data-vv-aitag="1"]');
+      if(target&&ai.isAiComment(target)){
+        if(!aiTag)b.after(ai.makeBadge());
+      }else if(aiTag){
+        aiTag.remove();
+      }
+    }
+    const cards=document.querySelectorAll('#list .item[data-id]');
+    for(const card of cards){
+      const entry=listEntries.find(x=>x.id===card.dataset.id);
+      const metaEl=card.querySelector('.meta');
+      if(!entry||!metaEl)continue;
+      const aiTag=metaEl.querySelector('[data-vv-aitag="1"]');
+      if(ai.isAiEntry(entry)){
+        if(!aiTag)metaEl.append(ai.makeBadge());
+      }else if(aiTag){
+        aiTag.remove();
+      }
+    }
+  };
+
   const startPlazaObserve=()=>{
     const mainEl=document.getElementById('main');
     if(plazaObserver&&mainEl){
@@ -282,32 +320,55 @@
   const decoratePlaza=()=>{
     if(decoratingPlaza)return;
     const feed=document.getElementById('vv-plaza-feed');
-    if(!feed||!lastPublicItems.length)return;
+    const hasListOrNotify=document.querySelector('#list .item[data-id], #vv-notify-box .vv-notify-row[data-vv-open]');
+    if((!feed||!lastPublicItems.length)&&!hasListOrNotify)return;
     decoratingPlaza=true;
     if(plazaObserver)plazaObserver.disconnect();
     try{
-      const articles=[...feed.querySelectorAll('article.item')];
-      if(!articles.length)return;
-      for(let i=0;i<articles.length;i++){
-        const art=articles[i];
-        const post=lastPublicItems[i];
-        if(!post)continue;
-        const postAv=art.querySelector('.vv-plaza-head .av');
-        if(postAv)applyAvatar(postAv,post.author,post.authorAvatar,post.authorId);
-        const who=art.querySelector('.vv-plaza-who');
-        if(who)applyBadge(who,getTitleObj(post.authorId,post.author),null);
-        const cs=Array.isArray(post.comments)?post.comments.filter(Boolean):[];
-        const cNodes=[...art.querySelectorAll('.vv-cmt')];
-        for(let j=0;j<cNodes.length;j++){
-          const c=cs[j];
-          if(!c)continue;
-          const cAv=cNodes[j].querySelector('.av');
-          if(cAv)applyAvatar(cAv,c.author||c.name,c.authorAvatar,c.authorId);
-          const main=cNodes[j].querySelector('.vv-cmt-main');
-          const bTag=main?.querySelector('b');
-          if(!main||!bTag)continue;
-          const cAnchor=main.querySelector('[data-vv-aitag="1"]')||bTag;
-          applyBadge(main,getTitleObj(c.authorId,c.author||c.name),cAnchor);
+      decorateListAndNotify();
+      if(feed&&lastPublicItems.length){
+        const ai=aiHelper();
+        const articles=[...feed.querySelectorAll('article.item')];
+        for(let i=0;i<articles.length;i++){
+          const art=articles[i];
+          const post=lastPublicItems[i];
+          if(!post)continue;
+          const postAv=art.querySelector('.vv-plaza-head .av');
+          if(postAv)applyAvatar(postAv,post.author,post.authorAvatar,post.authorId);
+          const who=art.querySelector('.vv-plaza-who');
+          if(who){
+            const aiTag=who.querySelector('[data-vv-aitag="1"]');
+            if(ai.isAiPost(post)){
+              if(!aiTag){
+                const badge=ai.makeBadge();
+                const firstChild=who.firstChild;
+                if(firstChild&&firstChild.nodeType===3)firstChild.after(badge);
+                else who.prepend(badge);
+              }
+            }else if(aiTag){
+              aiTag.remove();
+            }
+            applyBadge(who,getTitleObj(post.authorId,post.author),null);
+          }
+          const cs=Array.isArray(post.comments)?post.comments.filter(Boolean):[];
+          const cNodes=[...art.querySelectorAll('.vv-cmt')];
+          for(let j=0;j<cNodes.length;j++){
+            const c=cs[j];
+            if(!c)continue;
+            const cAv=cNodes[j].querySelector('.av');
+            if(cAv)applyAvatar(cAv,c.author||c.name,c.authorAvatar,c.authorId);
+            const main=cNodes[j].querySelector('.vv-cmt-main');
+            const bTag=main?.querySelector('b');
+            if(!main||!bTag)continue;
+            const aiTag=main.querySelector('[data-vv-aitag="1"]');
+            if(ai.isAiComment(c)){
+              if(!aiTag)bTag.after(ai.makeBadge());
+            }else if(aiTag){
+              aiTag.remove();
+            }
+            const cAnchor=main.querySelector('[data-vv-aitag="1"]')||bTag;
+            applyBadge(main,getTitleObj(c.authorId,c.author||c.name),cAnchor);
+          }
         }
       }
     }catch(e){
@@ -776,12 +837,12 @@
   window.render=render=function(...args){
     prevRender(...args);
     paint();
-    if(typeof tab!=='undefined'&&tab==='plaza')setTimeout(decoratePlaza,0);
+    setTimeout(decoratePlaza,0);
   };
 
   if(typeof MutationObserver==='function'){
     plazaObserver=new MutationObserver(()=>{
-      if(!decoratingPlaza&&document.getElementById('vv-plaza-feed'))decoratePlaza();
+      if(!decoratingPlaza&&document.querySelector('#vv-plaza-feed, #list .item[data-id], #vv-notify-box .vv-notify-row[data-vv-open]'))decoratePlaza();
     });
     startPlazaObserve();
   }
@@ -795,5 +856,6 @@
   });
 
   paint();
+  decoratePlaza();
   if(getToken())fetchMyTitles(true);
 })();
