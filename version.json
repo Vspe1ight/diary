@@ -1,1 +1,1 @@
-{"version":"2.9.4","build":294,"force":false,"minBuild":0,"notes":["修复设置自定义背景图后，进入写日记或详情页时底层主页与按钮透出的问题"]}
+{"version":"2.9.5","build":295,"force":false,"minBuild":0,"notes":["给所有 AI 评论统一加上 AI 标识"]}
