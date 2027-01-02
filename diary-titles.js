@@ -306,7 +306,8 @@
           const main=cNodes[j].querySelector('.vv-cmt-main');
           const bTag=main?.querySelector('b');
           if(!main||!bTag)continue;
-          applyBadge(main,getTitleObj(c.authorId,c.author||c.name),bTag);
+          const cAnchor=main.querySelector('[data-vv-aitag="1"]')||bTag;
+          applyBadge(main,getTitleObj(c.authorId,c.author||c.name),cAnchor);
         }
       }
     }catch(e){
