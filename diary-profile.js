@@ -1,12 +1,12 @@
 ;(()=>{
   if(window.__vvProfile)return;window.__vvProfile=true;
-  const PATCH_VERSION='2.9.5';
-  const PATCH_BUILD=295;
+  const PATCH_VERSION='2.9.6';
+  const PATCH_BUILD=296;
   const PATCH_SEEN_LS='diary-patch-seen-v2';
   const PATCH_NOTES=[
-    '广场帖子、评论、私密日记、新评论提醒与账号资料卡里的所有 AI 统一加上 AI 标识',
-    '兼容所有已注册及后续新接入的 AI 账号（含 MCP 与人设评论）',
-    '优化徽章顺序，头衔统一显示在名字和 AI 标识之后'
+    '修复非主账号更换头像后，广场上主账号历史帖子与评论头像被错误替换的问题',
+    '修复部分大图/黑色背景图预览正常但应用后变白不显示的问题（改用独立背景层与 Blob URL 渲染，避开 CSS 变量 2MB 长度限制）',
+    '优化背景图片上传压缩阈值并保留 GIF 动图效果'
   ];
 
   const TOKEN_LS='diary-user-token-v1';
@@ -33,6 +33,117 @@
   };
   const eHtml=s=>typeof esc==='function'?esc(s):String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const chev=()=>typeof ic==='function'?ic('chev'):'';
+
+  const injectBgFixStyle=()=>{
+    if(document.getElementById('vv-bg-fix-style'))return;
+    const st=document.createElement('style');
+    st.id='vv-bg-fix-style';
+    st.textContent=[
+      '#bgLayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block}',
+      '.page{z-index:1}',
+      'html[data-has-bg="1"] #app,html[data-glass="1"][data-has-bg="1"] #app{background-color:var(--bg);background-image:none !important}'
+    ].join('\n');
+    document.head.appendChild(st);
+  };
+  injectBgFixStyle();
+
+  /* 独立背景层 + Blob URL 渲染，避开 Chromium/HarmonyOS CSS 变量 2MB 长度限制 */
+  let bgObjUrl='', bgObjSrc='';
+  const getBgDisplayUrl=(src)=>{
+    if(!src||typeof safeSrc!=='function'||!safeSrc(src,'image/')){
+      if(bgObjUrl){try{URL.revokeObjectURL(bgObjUrl)}catch{}bgObjUrl='';bgObjSrc=''}
+      return '';
+    }
+    if(src===bgObjSrc&&bgObjUrl)return bgObjUrl;
+    if(bgObjUrl){try{URL.revokeObjectURL(bgObjUrl)}catch{}bgObjUrl='';bgObjSrc=''}
+    try{
+      const i=src.indexOf(',');
+      if(i>0&&src.slice(0,i).includes(';base64')){
+        const mime=(src.slice(5,i).split(';')[0])||'image/jpeg';
+        const bin=atob(src.slice(i+1));
+        const arr=new Uint8Array(bin.length);
+        for(let k=0;k<bin.length;k++)arr[k]=bin.charCodeAt(k);
+        bgObjUrl=URL.createObjectURL(new Blob([arr],{type:mime}));
+        bgObjSrc=src;
+        return bgObjUrl;
+      }
+    }catch{}
+    return src;
+  };
+
+  const patchedTheme=()=>{
+    const h=document.documentElement;
+    const dark=typeof isDark==='function'?isDark():false;
+    h.dataset.mode=dark?'dark':'light';
+    h.dataset.glass=(typeof set!=='undefined'&&set?.glass)?'1':'0';
+    const rawBg=(typeof bgImg!=='undefined'?bgImg:'');
+    const hasBg=!!(rawBg&&typeof safeSrc==='function'&&safeSrc(rawBg,'image/'));
+    h.dataset.hasBg=hasBg?'1':'0';
+    const appEl=typeof app!=='undefined'?app:document.getElementById('app');
+    if(appEl){
+      appEl.style.removeProperty('--user-bg');
+      appEl.style.removeProperty('--user-bg-size');
+      let el=document.getElementById('bgLayer');
+      if(hasBg){
+        const url=getBgDisplayUrl(rawBg);
+        if(!el){
+          el=document.createElement('img');
+          el.id='bgLayer';
+          el.alt='';
+          appEl.prepend(el);
+        }
+        if(el.getAttribute('src')!==url)el.src=url;
+        const m=(typeof set!=='undefined'&&set?.bgMode)?set.bgMode:'cover';
+        el.style.objectFit=m==='auto'?'none':m==='contain'?'contain':'cover';
+        el.style.objectPosition='center';
+      }else{
+        getBgDisplayUrl('');
+        if(el)el.remove();
+      }
+    }
+    const metaTheme=document.querySelector('meta[name=theme-color]');
+    if(metaTheme)metaTheme.content=dark?'#000000':'#f2f2f7';
+  };
+
+  const patchedBgSheet=()=>{
+    const rawBg=(typeof bgImg!=='undefined'?bgImg:'');
+    const has=!!(rawBg&&typeof safeSrc==='function'&&safeSrc(rawBg,'image/'));
+    const mode=(typeof set!=='undefined'&&typeof BG_MODE!=='undefined'&&BG_MODE[set.bgMode])?set.bgMode:'cover';
+    const fit=mode==='auto'?'none':mode==='contain'?'contain':'cover';
+    const prevUrl=has?getBgDisplayUrl(rawBg):'';
+    const prevHtml=has?`<img src="${prevUrl}" alt="" style="width:100%;height:100%;object-fit:${fit};object-position:center;display:block">`:'尚未设置背景图片';
+    sheet(`<div class="sh">背景图片</div>
+      <div class="bgprev">${prevHtml}</div>
+      <div class="seg">${[['cover','铺满'],['contain','适应'],['auto','原始尺寸']].map(([k,v])=>`<button data-bgmode="${k}" class="${mode===k?'on':''}">${v}</button>`).join('')}</div>
+      <div class="hint" style="text-align:center">铺满会填满整个画面；适应完整显示整张图；原始尺寸按图片原本大小居中显示</div>
+      <button class="primary" data-act="pickBg">${has?'更换背景图片':'上传背景图片'}</button>
+      ${has?'<div class="group"><button class="cell" style="color:#ff3b30;justify-content:center" data-act="clearBg">恢复默认背景</button></div>':''}`);
+  };
+
+  try{theme=patchedTheme}catch{}
+  window.theme=patchedTheme;
+  try{bgSheet=patchedBgSheet}catch{}
+  window.bgSheet=patchedBgSheet;
+  if(typeof ACT==='object'&&ACT){
+    ACT.bg=patchedBgSheet;
+  }
+  const fBgEl=document.getElementById('fBg');
+  if(fBgEl){
+    fBgEl.onchange=async e=>{
+      const f=e.target.files[0];e.target.value='';if(!f)return;
+      try{
+        const isGif=f.type==='image/gif';
+        const src=(isGif&&f.size<=5*1024*1024)?await readURL(f):(f.size<=1.5*1024*1024?await readURL(f):await shrink(f,2000));
+        if(!safeSrc(src,'image/'))return toast('不支持的图片格式');
+        await saveBg(src);
+        patchedTheme();
+        render();
+        patchedBgSheet();
+        toast('背景图片已更新');
+      }catch(err){toast('背景图片读取失败，换张图试试')}
+    };
+  }
+  patchedTheme();
 
   const injectAiStyle=()=>{
     if(document.getElementById('vv-ai-tag-style'))return;
@@ -132,7 +243,7 @@
     }
   }catch{window.__vvProfileData=null}
 
-  /* 接管 v2.9.5 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
+  /* 接管 v2.9.6 版本检查与更新弹窗（避免与 sync-v2.js 的旧弹窗重复） */
   let shouldShowUpdated=false;
   try{
     if(Number(localStorage.getItem(PATCH_SEEN_LS)||'0')<PATCH_BUILD){
@@ -670,6 +781,7 @@
   }
 
   restoreFromDB().then(()=>{
+    patchedTheme();
     paint();
     if(token)refresh();
   });
